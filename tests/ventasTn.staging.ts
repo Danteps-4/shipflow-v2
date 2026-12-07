@@ -17,7 +17,8 @@ async function main() {
   const { getDb } = await import("../lib/db");
   const { conTransaccion, cerrarConexiones } = await import("../lib/inventarioTx");
   const { migrarInventario } = await import("../lib/inventario");
-  const { activarVentasTn, sincronizarVentas, aplicarVentaTnPorId, leerBase } = await import("../lib/ventasTn");
+  const { aplicarVentaTnPorId } = await import("../lib/ventasTn");
+  const { activarVentas, sincronizarVentas, leerBase } = await import("../lib/ventas");
   const sql = getDb();
 
   const [con] = await sql`SELECT access_token FROM tn_conexiones WHERE store_id = ${REAL}` as { access_token: string }[];
@@ -36,7 +37,7 @@ async function main() {
     await limpiar();
 
     // ── 0) Una activación que falla (token inválido) se deshace sola ──
-    await assert.rejects(activarVentasTn({ storeId: FAKE, accessToken: "token-invalido", tnStoreId: REAL, usuario: "QA", conexion: URL_STAGING }), /401/);
+    await assert.rejects(activarVentas({ storeId: FAKE, canales: { tn: { accessToken: "token-invalido", tnStoreId: REAL } }, usuario: "QA", conexion: URL_STAGING }), /401/);
     assert.equal(await leerBase(FAKE, URL_STAGING), null, "no quedó un punto de partida a medias");
     console.log("  ok - una activación fallida se deshace sola (no queda el sistema 'activo' sin haber descontado nada)");
 
@@ -62,7 +63,7 @@ async function main() {
     assert.ok(pedidosEsperados > 0, "no hay pedidos pagados sin enviar para probar");
 
     // ── 1) Activar: punto de partida + pedidos pagados sin enviar ──
-    const r1 = await activarVentasTn({ storeId: FAKE, accessToken: con.access_token, tnStoreId: REAL, usuario: "QA", conexion: URL_STAGING });
+    const r1 = (await activarVentas({ storeId: FAKE, canales: { tn: { accessToken: con.access_token, tnStoreId: REAL } }, usuario: "QA", conexion: URL_STAGING })).tn!;
     console.log(`  activar -> revisados ${r1.revisados}, descontados ${r1.descontados}, sin SKU ${r1.sinSku.length}, errores ${r1.errores}`);
     assert.equal(r1.errores, 0);
     // Pueden aparecer pedidos nuevos mientras corre la prueba: se toleran pocos de diferencia.
@@ -82,8 +83,8 @@ async function main() {
     // ── 2) Idempotencia: sincronizar de nuevo no descuenta dos veces ──
     const antes = await sql`SELECT sku, cantidad FROM stock WHERE store_id = ${FAKE} ORDER BY sku` as { sku: string; cantidad: number }[];
     const movsAntes = await sql`SELECT COUNT(*)::int AS n FROM movimientos WHERE store_id = ${FAKE}` as { n: number }[];
-    const r2 = await sincronizarVentas({ storeId: FAKE, accessToken: con.access_token, tnStoreId: REAL, conexion: URL_STAGING });
-    const r3 = await sincronizarVentas({ storeId: FAKE, accessToken: con.access_token, tnStoreId: REAL, conexion: URL_STAGING });
+    const r2 = (await sincronizarVentas({ storeId: FAKE, canales: { tn: { accessToken: con.access_token, tnStoreId: REAL } }, conexion: URL_STAGING })).tn!;
+    const r3 = (await sincronizarVentas({ storeId: FAKE, canales: { tn: { accessToken: con.access_token, tnStoreId: REAL } }, conexion: URL_STAGING })).tn!;
     console.log(`  sincronizar x2 -> revisados ${r2.revisados}/${r3.revisados}, descontados ${r2.descontados}/${r3.descontados}, repuestos ${r2.repuestos}/${r3.repuestos}, errores ${r2.errores}/${r3.errores}`);
     assert.equal(r2.errores + r3.errores, 0);
     const despues = await sql`SELECT sku, cantidad FROM stock WHERE store_id = ${FAKE} ORDER BY sku` as { sku: string; cantidad: number }[];

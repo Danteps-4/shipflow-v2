@@ -6,7 +6,9 @@ import { conTransaccion, inventarioV2Activo, asegurarEsquemaInventario } from "@
 import {
   getInventario, listarRecuentos, crearRecuento, resolverRecuento, ingresarDevolucion, moverEntreEstados, EstadoStock,
 } from "@/lib/inventario";
-import { leerBase, activarVentasTn, sincronizarVentas, sincronizarEnSegundoPlano } from "@/lib/ventasTn";
+import { leerBase, activarVentas, sincronizarVentas, sincronizarEnSegundoPlano, CanalesVentas } from "@/lib/ventas";
+import { getMlConexionByStoreId } from "@/lib/mlDb";
+import { getValidMlAccessToken } from "@/lib/mlTokens";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -20,12 +22,22 @@ async function getStoreId(req: NextRequest): Promise<string | null> {
   return (await getTienda(req))?.storeId ?? null;
 }
 
-// La tienda activa y su token de Tienda Nube (para sincronizar ventas).
-async function getTienda(req: NextRequest): Promise<{ storeId: string; accessToken: string } | null> {
+// La tienda activa y los canales de venta conectados (Tienda Nube y Mercado Libre).
+async function getTienda(req: NextRequest): Promise<{ storeId: string; canales: CanalesVentas } | null> {
   const sfUserId = await getSessionUserId(req);
   if (!sfUserId) return null;
   const tokens = readTokens(sfUserId);
-  return tokens ? { storeId: String(tokens.user_id), accessToken: tokens.access_token } : null;
+  if (!tokens) return null;
+  const storeId = String(tokens.user_id);
+  const canales: CanalesVentas = { tn: { accessToken: tokens.access_token } };
+  try {
+    const ml = await getMlConexionByStoreId(storeId);
+    const mlToken = ml ? await getValidMlAccessToken(storeId) : null;
+    if (ml && mlToken) canales.ml = { accessToken: mlToken, mlUserId: String(ml.ml_user_id) };
+  } catch (e) {
+    console.error("[inventario] Mercado Libre no disponible:", e instanceof Error ? e.message : e);
+  }
+  return { storeId, canales };
 }
 
 const ESTADOS: EstadoStock[] = ["apto", "defectuoso", "revision"];
@@ -59,7 +71,10 @@ export async function GET(req: NextRequest) {
   }
   return NextResponse.json({
     activo: true, puedeAprobar: guard.user.role === "admin", ...data,
-    ventas: base ? { desde: base.desde.toISOString(), definidoPor: base.definidoPor, ultimaSync: base.ultimaSync?.toISOString() ?? null } : null,
+    ventas: base ? {
+      desde: base.desde.toISOString(), definidoPor: base.definidoPor,
+      ultimaSync: base.ultimaSync?.toISOString() ?? null, ultimaSyncMl: base.ultimaSyncMl?.toISOString() ?? null,
+    } : null,
   });
 }
 
@@ -81,12 +96,16 @@ export async function POST(req: NextRequest) {
   if (b.accion === "activar_ventas" || b.accion === "sincronizar_ventas") {
     const tienda = await getTienda(req);
     if (!tienda) return NextResponse.json({ error: "Tienda Nube no está conectado" }, { status: 400 });
+    if (b.accion === "activar_ventas" && !tienda.canales.ml) {
+      // Sin Mercado Libre los pedidos de ML quedarían sin descontar: se exige el canal completo.
+      return NextResponse.json({ error: "Mercado Libre no está conectado o su conexión venció: reconectalo antes de activar, así el stock descuenta las ventas de los dos canales" }, { status: 400 });
+    }
     try {
       if (b.accion === "activar_ventas") {
         if (guard.user.role !== "admin") {
           return NextResponse.json({ error: "Solo un administrador puede activar el descuento automático" }, { status: 403 });
         }
-        return NextResponse.json({ resumen: await activarVentasTn({ ...tienda, usuario: guard.user.name }) });
+        return NextResponse.json({ resumen: await activarVentas({ ...tienda, usuario: guard.user.name }) });
       }
       return NextResponse.json({ resumen: await sincronizarVentas(tienda) });
     } catch (e) {

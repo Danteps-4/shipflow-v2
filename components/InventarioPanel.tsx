@@ -13,11 +13,12 @@ interface Recuento {
   id: number; sku: string; cantidadTeorica: number; cantidadContada: number; diferencia: number; motivo: string;
   estado: "pendiente" | "aprobado" | "rechazado"; contadoPor: string; resueltoPor: string | null; createdAt: string;
 }
-interface Ventas { desde: string; definidoPor: string; ultimaSync: string | null }
+interface Ventas { desde: string; definidoPor: string; ultimaSync: string | null; ultimaSyncMl: string | null }
 interface ResumenSync {
   revisados: number; descontados: number; repuestos: number; sinCambios: number; previosALaBase: number;
-  sinSku: string[]; canceladosYaEnviados: string[]; errores: number;
+  sinSku: string[]; canceladosYaEnviados: string[]; errores: number; full?: number;
 }
+interface ResumenVentas { tn?: ResumenSync; ml?: ResumenSync }
 type Estado = "apto" | "defectuoso" | "revision";
 type Accion =
   | { tipo: "devolucion"; sku: string; nombre: string }
@@ -37,7 +38,7 @@ export default function InventarioPanel() {
   const [puedeAprobar, setPuedeAprobar] = useState(false);
   const [ventas, setVentas] = useState<Ventas | null>(null);
   const [sincronizando, setSincronizando] = useState<"activar" | "sync" | null>(null);
-  const [resumen, setResumen] = useState<ResumenSync | null>(null);
+  const [resumen, setResumen] = useState<ResumenVentas | null>(null);
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [aviso, setAviso] = useState<string | null>(null);
@@ -165,7 +166,7 @@ export default function InventarioPanel() {
           <>
             <div style={{ fontSize: "0.82rem", color: "var(--text-muted)" }}>
               Activo desde {fmtFecha(ventas.desde)} (lo activó {ventas.definidoPor}).{" "}
-              {ventas.ultimaSync ? `Última sincronización: ${fmtFecha(ventas.ultimaSync)}.` : ""} Cada venta pagada descuenta sola; si se cancela antes de salir, el stock vuelve.
+              {ventas.ultimaSync ? `Última sincronización: ${fmtFecha(ventas.ultimaSync)}.` : ""} Cada venta pagada (Tienda Nube y Mercado Libre) descuenta sola; los pedidos de Mercado Libre Full no descuentan porque ese stock no está en el depósito; si se cancela antes de salir, el stock vuelve.
               Si un pedido se cancela cuando <b>ya salió</b>, el stock vuelve recién cuando cargues la devolución (botón ↩ de la fila).
             </div>
             <button className="sf-btn sf-btn-secondary" style={{ marginTop: "0.6rem" }} disabled={sincronizando !== null} onClick={() => correrVentas("sincronizar_ventas")}>
@@ -187,15 +188,20 @@ export default function InventarioPanel() {
           </>
         )}
 
-        {resumen && (
-          <div style={{ marginTop: "0.7rem", fontSize: "0.82rem", borderTop: "1px solid var(--border-color)", paddingTop: "0.6rem" }}>
-            <b>{resumen.descontados}</b> pedido{resumen.descontados !== 1 ? "s" : ""} descontado{resumen.descontados !== 1 ? "s" : ""}, <b>{resumen.repuestos}</b> repuesto{resumen.repuestos !== 1 ? "s" : ""} por cancelación
-            ({resumen.revisados} revisados{resumen.previosALaBase ? `, ${resumen.previosALaBase} anteriores al punto de partida ignorados` : ""}).
-            {resumen.errores > 0 && <div style={{ color: "var(--error-color)" }}>{resumen.errores} pedido(s) dieron error: volvé a sincronizar para reintentar.</div>}
-            {resumen.sinSku.length > 0 && <div style={{ color: "#f59e0b" }}>Sin SKU, hay que revisarlos a mano: #{resumen.sinSku.slice(0, 15).join(", #")}{resumen.sinSku.length > 15 ? "…" : ""}</div>}
-            {resumen.canceladosYaEnviados.length > 0 && <div style={{ color: "#f59e0b" }}>Cancelados que ya habían salido (cargá la devolución cuando vuelvan): #{resumen.canceladosYaEnviados.slice(0, 15).join(", #")}</div>}
-          </div>
-        )}
+        {resumen && (["tn", "ml"] as const).map(canal => {
+          const r = resumen[canal];
+          if (!r) return null;
+          return (
+            <div key={canal} style={{ marginTop: "0.7rem", fontSize: "0.82rem", borderTop: "1px solid var(--border-color)", paddingTop: "0.6rem" }}>
+              <b>{canal === "tn" ? "Tienda Nube" : "Mercado Libre"}:</b>{" "}
+              <b>{r.descontados}</b> pedido{r.descontados !== 1 ? "s" : ""} descontado{r.descontados !== 1 ? "s" : ""}, <b>{r.repuestos}</b> repuesto{r.repuestos !== 1 ? "s" : ""} por cancelación
+              ({r.revisados} revisados{r.previosALaBase ? `, ${r.previosALaBase} anteriores al punto de partida ignorados` : ""}{r.full ? `, ${r.full} de Mercado Libre Full (no salen del depósito)` : ""}).
+              {r.errores > 0 && <div style={{ color: "var(--error-color)" }}>{r.errores} pedido(s) dieron error: volvé a sincronizar para reintentar.</div>}
+              {r.sinSku.length > 0 && <div style={{ color: "#f59e0b" }}>Sin SKU, hay que revisarlos a mano: #{r.sinSku.slice(0, 15).join(", #")}{r.sinSku.length > 15 ? "…" : ""}</div>}
+              {r.canceladosYaEnviados.length > 0 && <div style={{ color: "#f59e0b" }}>Cancelados que ya habían salido (cargá la devolución cuando vuelvan): #{r.canceladosYaEnviados.slice(0, 15).join(", #")}</div>}
+            </div>
+          );
+        })}
       </div>
 
       {error && <div className="sf-alert sf-alert-warning" style={{ marginBottom: "1rem" }}><i className="fas fa-circle-exclamation" /><span>{error}</span></div>}

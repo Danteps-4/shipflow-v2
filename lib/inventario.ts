@@ -97,6 +97,7 @@ export async function migrarInventario(db: Queryable): Promise<void> {
        created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
      )`,
     `ALTER TABLE inventario_base ADD COLUMN IF NOT EXISTS ultima_sync TIMESTAMPTZ`,
+    `ALTER TABLE inventario_base ADD COLUMN IF NOT EXISTS ultima_sync_ml TIMESTAMPTZ`,
   ];
   for (const sentencia of ddl) await db.query(sentencia);
 }
@@ -454,16 +455,23 @@ export async function reponerPedido(
 
 // ─── Punto de partida de las ventas automáticas ──────────────────────────────
 
-export interface BaseVentas { desde: Date; definidoPor: string; ultimaSync: Date | null }
+export interface BaseVentas { desde: Date; definidoPor: string; ultimaSync: Date | null; ultimaSyncMl: Date | null }
+export type CanalVentas = "tn" | "ml";
 
 export async function getBaseVentas(db: Queryable, storeId: string): Promise<BaseVentas | null> {
-  const r = await db.query(`SELECT desde, definido_por, ultima_sync FROM inventario_base WHERE store_id = $1`, [storeId]);
+  const r = await db.query(`SELECT desde, definido_por, ultima_sync, ultima_sync_ml FROM inventario_base WHERE store_id = $1`, [storeId]);
   const x = r.rows[0];
-  return x ? { desde: new Date(x.desde as string), definidoPor: x.definido_por as string, ultimaSync: x.ultima_sync ? new Date(x.ultima_sync as string) : null } : null;
+  return x ? {
+    desde: new Date(x.desde as string), definidoPor: x.definido_por as string,
+    ultimaSync: x.ultima_sync ? new Date(x.ultima_sync as string) : null,
+    ultimaSyncMl: x.ultima_sync_ml ? new Date(x.ultima_sync_ml as string) : null,
+  } : null;
 }
 
-export async function marcarSync(db: Queryable, storeId: string, cuando: Date): Promise<void> {
-  await db.query(`UPDATE inventario_base SET ultima_sync = $2 WHERE store_id = $1`, [storeId, cuando.toISOString()]);
+// Cada canal lleva su propia marca: si uno falla, el otro no pierde su ventana.
+export async function marcarSync(db: Queryable, storeId: string, cuando: Date, canal: CanalVentas = "tn"): Promise<void> {
+  const columna = canal === "ml" ? "ultima_sync_ml" : "ultima_sync";
+  await db.query(`UPDATE inventario_base SET ${columna} = $2 WHERE store_id = $1`, [storeId, cuando.toISOString()]);
 }
 
 // Fija desde cuándo se descuentan ventas solas. Se hace justo después de un
@@ -491,8 +499,9 @@ export async function restaurarBaseVentas(db: Queryable, storeId: string, previa
     return;
   }
   await db.query(
-    `UPDATE inventario_base SET desde = $2, definido_por = $3, ultima_sync = $4 WHERE store_id = $1`,
-    [storeId, previa.desde.toISOString(), previa.definidoPor, previa.ultimaSync ? previa.ultimaSync.toISOString() : null],
+    `UPDATE inventario_base SET desde = $2, definido_por = $3, ultima_sync = $4, ultima_sync_ml = $5 WHERE store_id = $1`,
+    [storeId, previa.desde.toISOString(), previa.definidoPor, previa.ultimaSync ? previa.ultimaSync.toISOString() : null,
+     previa.ultimaSyncMl ? previa.ultimaSyncMl.toISOString() : null],
   );
 }
 

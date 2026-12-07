@@ -1,6 +1,6 @@
 import type { TnOrder } from "@/types/orders";
 import { conTransaccion } from "./inventarioTx";
-import { Queryable, despacharPedido, despacharLote, reponerPedido, getBaseVentas, definirBaseVentas, restaurarBaseVentas, marcarSync, BaseVentas } from "./inventario";
+import { Queryable, despacharPedido, despacharLote, reponerPedido, getBaseVentas } from "./inventario";
 
 // Ventas de Tienda Nube → stock, sin escanear nada:
 //   • pedido pagado  → descuenta (por componentes si es combo)
@@ -16,7 +16,8 @@ const NO_ENVIADO = ["unshipped", "unpacked", "packed"];
 const PAGO_ANULADO = ["voided", "refunded"];
 
 export type AccionPedido =
-  | "descontado" | "repuesto" | "sin_cambios" | "previo_a_la_base" | "no_pagado" | "sin_sku" | "cancelado_ya_enviado";
+  | "descontado" | "repuesto" | "sin_cambios" | "previo_a_la_base" | "no_pagado" | "sin_sku" | "cancelado_ya_enviado"
+  | "full"; // solo Mercado Libre: pedido de Full, no sale del depósito
 
 export interface ResultadoPedido { accion: AccionPedido; skusSinNombre?: string[] }
 
@@ -104,6 +105,7 @@ export interface ResumenSync {
   canceladosYaEnviados: string[];
   errores: number;
   desde: string;
+  full?: number; // pedidos de Mercado Libre Full ignorados (no salen del depósito)
 }
 
 const dormir = (ms: number) => new Promise(r => setTimeout(r, ms));
@@ -205,70 +207,4 @@ export async function aplicarVentaTnPorId(opts: {
   if (!res.ok) throw new Error(`Tienda Nube respondió ${res.status} al traer el pedido ${opts.orderId}`);
   const order = await res.json() as TnOrder;
   return conTransaccion(db => aplicarPedidoTn(db, opts.storeId, order, { desde: base.desde }), opts.conexion);
-}
-
-// ─── Activar y sincronizar (lo que usa la pantalla) ──────────────────────────
-
-const enCurso = new Map<string, Promise<ResumenSync>>();
-const ultimaAuto = new Map<string, number>();
-
-// Evita dos sincronizaciones a la vez de la misma tienda (webhook + botón +
-// apertura de pantalla); la segunda espera y comparte el resultado de la primera.
-async function unaSolaVez(storeId: string, tarea: () => Promise<ResumenSync>): Promise<ResumenSync> {
-  const activa = enCurso.get(storeId);
-  if (activa) return activa;
-  const p = tarea().finally(() => enCurso.delete(storeId));
-  enCurso.set(storeId, p);
-  return p;
-}
-
-export async function leerBase(storeId: string, conexion?: string): Promise<BaseVentas | null> {
-  return conTransaccion(db => getBaseVentas(db, storeId), conexion);
-}
-
-// Activa el descuento automático: fija el punto de partida AHORA (hay que
-// hacerlo justo después del conteo físico) y toma los pedidos pagados que
-// todavía no salieron, que siguen en el depósito.
-export async function activarVentasTn(opts: {
-  storeId: string; accessToken: string; usuario: string; tnStoreId?: string; conexion?: string;
-}): Promise<ResumenSync> {
-  return unaSolaVez(opts.storeId, async () => {
-    const previa = await leerBase(opts.storeId, opts.conexion);
-    const desde = await conTransaccion(db => definirBaseVentas(db, { storeId: opts.storeId, usuario: opts.usuario }), opts.conexion);
-    try {
-      const resumen = await sincronizarVentasTn({ ...opts, modo: "base", desde });
-      if (resumen.errores > 0) {
-        throw new Error(`${resumen.errores} pedido(s) dieron error al activar, así que no se activó. Volvé a intentarlo: lo ya descontado no se repite.`);
-      }
-      await conTransaccion(db => marcarSync(db, opts.storeId, desde), opts.conexion);
-      return resumen;
-    } catch (e) {
-      // Sin la corrida de partida completa el sistema creería estar activo sin haber
-      // descontado los pedidos pendientes: se deshace el punto de partida.
-      await conTransaccion(db => restaurarBaseVentas(db, opts.storeId, previa), opts.conexion);
-      throw e;
-    }
-  });
-}
-
-// Trae los pedidos que cambiaron desde la última vez y los aplica.
-export async function sincronizarVentas(opts: {
-  storeId: string; accessToken: string; tnStoreId?: string; conexion?: string;
-}): Promise<ResumenSync> {
-  return unaSolaVez(opts.storeId, async () => {
-    const base = await leerBase(opts.storeId, opts.conexion);
-    if (!base) throw new Error("Todavía no se activó el descuento automático de ventas");
-    const inicio = new Date();
-    const resumen = await sincronizarVentasTn({ ...opts, modo: "incremental", desde: base.desde, ultimaSync: base.ultimaSync });
-    // Si hubo errores no se avanza la marca: la próxima vez se reintenta la misma ventana.
-    if (resumen.errores === 0) await conTransaccion(db => marcarSync(db, opts.storeId, inicio), opts.conexion);
-    return resumen;
-  });
-}
-
-// Respaldo del webhook, sin bloquear: como mucho una vez cada 2 minutos por tienda.
-export function sincronizarEnSegundoPlano(opts: { storeId: string; accessToken: string }): void {
-  if (Date.now() - (ultimaAuto.get(opts.storeId) ?? 0) < 120_000 || enCurso.has(opts.storeId)) return;
-  ultimaAuto.set(opts.storeId, Date.now());
-  sincronizarVentas(opts).catch(e => console.error("[ventasTn] sincronización automática:", e instanceof Error ? e.message : e));
 }
