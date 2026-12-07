@@ -136,6 +136,7 @@ export interface TnOrder {
   id: number;
   number: number;
   created_at: string;
+  paid_at?: string | null;
   contact_name: string;
   contact_email: string;
   contact_phone?: string;

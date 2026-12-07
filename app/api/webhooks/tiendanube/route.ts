@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import crypto from "crypto";
 import { getTnConexion } from "@/lib/mlDb";
 import { cargarRetiroDesdePedidoId } from "@/lib/retirosAuto";
+import { inventarioV2Activo } from "@/lib/inventarioTx";
+import { aplicarVentaTnPorId } from "@/lib/ventasTn";
 
 export const runtime = "nodejs";
 
@@ -43,6 +45,21 @@ export async function POST(req: NextRequest) {
     }
   } catch (e) {
     console.error("[webhook tiendanube] no se pudo cargar el retiro:", e);
+  }
+
+  // Descuenta (pedido pagado) o repone (pedido cancelado / pago anulado) el
+  // stock. Solo con el motor de inventario nuevo prendido y después de que se
+  // definió el punto de partida; si falla, la sincronización lo levanta luego.
+  if (inventarioV2Activo()) {
+    try {
+      const { store_id, id } = JSON.parse(rawBody) as { store_id?: number | string; id?: number | string };
+      if (store_id && id) {
+        const conexion = await getTnConexion(String(store_id));
+        if (conexion) await aplicarVentaTnPorId({ storeId: String(store_id), accessToken: conexion.access_token, orderId: id });
+      }
+    } catch (e) {
+      console.error("[webhook tiendanube] no se pudo aplicar la venta al stock:", e);
+    }
   }
 
   return NextResponse.json({ ok: true });

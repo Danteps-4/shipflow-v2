@@ -92,6 +92,21 @@ Recepción de Importaciones, Stock y recuentos conectados (2026-11-11), detrás 
 - Probado en el navegador contra staging (`npm run dev:staging`, puerto 3001): un usuario común no puede aprobar (403), el administrador sí, y todo quedó registrado en el libro y la auditoría.
 - Pruebas: `npm run test:inventario` (28 casos, PGlite), `:staging`, `:paridad`, `test:importaciones:staging`.
 
+## Descuento automático de ventas (decisión del 2026-12-07)
+
+Hallazgo previo: desde el 2026-10-09 no hay escaneos de Despacho, y como el stock solo se descontaba al escanear, el stock en pantalla quedó congelado (~13.000 envíos sin descontar). El depósito no escanea ni lleva el stock en otro lado. Decisión del usuario: **el stock se descuenta solo con las ventas; si se cancela o se devuelve, vuelve**. Despacho/escaneo queda como confirmación opcional (es idempotente: si se escanea un pedido ya descontado, no se descuenta dos veces).
+
+Implementado para Tienda Nube (`lib/ventasTn.ts`), detrás de `INVENTARIO_V2=1` y de la activación explícita por un administrador:
+
+- **Pedido pagado** → descuenta (combos por componentes). **Cancelado / pago anulado antes de salir** → repone solo lo que ese pedido había descontado. **Cancelado o reembolsado cuando el paquete ya salió** → no repone solo (la mercadería vuelve físicamente): se avisa y entra por "Ingresar devolución" (a *En revisión*), según la especificación.
+- **Punto de partida** (`inventario_base`): se fija al activar, justo después de un conteo físico al cierre del día. Cuenta desde ese momento más los pedidos ya pagados que todavía no salieron (siguen en el depósito, ya están en el conteo). Los pagados antes y ya enviados no se tocan. Si la activación falla a mitad, se deshace sola.
+- **Cómo llegan las ventas**: aviso en tiempo real de Tienda Nube (`order/paid`, `order/cancelled`, `order/voided`; hoy solo `order/paid` está registrado, hay que visitar `/api/auth/repair-tn-webhook` una vez) y respaldo: sincronización al abrir la pestaña (máx. cada 2 min) y botón "Sincronizar ahora". Todo idempotente por `event_id`.
+- **Rendimiento**: la corrida de partida descuenta por lotes (`despacharLote`, consultas masivas, mismo resultado que de a uno). Descontar de a uno 830 pedidos tardaba varios minutos por la latencia con la base.
+- **Concurrencia**: los SKUs se tocan siempre en orden alfabético y `conTransaccion` reintenta ante un deadlock (se detectó uno real con 4 pedidos simultáneos).
+- Validado contra pedidos reales (solo lectura sobre Tienda Nube, escritura en una tienda falsa de staging): 833 pedidos / unas 980 unidades descontadas con 0 de diferencia contra lo que dice Tienda Nube, repetir no duplica. Pruebas: `npm run test:ventas` y `npm run test:ventas:staging`.
+
+**Pendiente: Mercado Libre** (~1 de cada 5 envíos, comparte SKUs). Hasta que esté, activar solo Tienda Nube deja el stock desfasado por las ventas de ML. Necesita: listar pedidos de ML (`/orders/search`), resolver SKUs, saber qué pedido ya salió (estado del envío) para la corrida de partida, y el aviso `orders_v2`.
+
 Pendiente de la Etapa 1:
 
 - Producción todavía no tiene el esquema nuevo (se crea solo, una vez por proceso, la primera vez que se usa con el interruptor prendido) ni el interruptor activado: ver "Para prender en producción" más arriba.

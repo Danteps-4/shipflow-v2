@@ -12,7 +12,9 @@
     "test:inventario:staging": "tsx tests/inventario.staging.ts",
     "test:inventario:paridad": "tsx tests/inventario.paridad.staging.ts",
     "test:importaciones:staging": "tsx tests/importaciones.staging.ts",
-    "dev:staging": "node scripts/dev-staging.mjs"
+    "dev:staging": "node scripts/dev-staging.mjs",
+    "test:ventas": "tsx tests/ventasTn.test.ts",
+    "test:ventas:staging": "tsx tests/ventasTn.staging.ts"
   },
   "dependencies": {
     "@neondatabase/serverless": "^1.1.0",

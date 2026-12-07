@@ -23,7 +23,7 @@ export interface Queryable {
 
 export type Evento =
   | "reserva" | "liberacion" | "despacho" | "recepcion"
-  | "devolucion" | "reclasificacion" | "recuento";
+  | "devolucion" | "reclasificacion" | "recuento" | "reposicion";
 
 export type EstadoStock = "apto" | "defectuoso" | "revision";
 
@@ -88,6 +88,15 @@ export async function migrarInventario(db: Queryable): Promise<void> {
        created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
      )`,
     `CREATE INDEX IF NOT EXISTS auditoria_store_entidad ON auditoria (store_id, entidad, entidad_id, created_at DESC)`,
+    // Desde cuándo el sistema descuenta ventas solo. Se fija justo después de un conteo físico.
+    `CREATE TABLE IF NOT EXISTS inventario_base (
+       store_id     TEXT PRIMARY KEY,
+       desde        TIMESTAMPTZ NOT NULL,
+       definido_por TEXT NOT NULL DEFAULT '',
+       ultima_sync  TIMESTAMPTZ,
+       created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
+     )`,
+    `ALTER TABLE inventario_base ADD COLUMN IF NOT EXISTS ultima_sync TIMESTAMPTZ`,
   ];
   for (const sentencia of ddl) await db.query(sentencia);
 }
@@ -98,22 +107,39 @@ function exigirEnteroPositivo(n: number, que: string): void {
   if (!Number.isInteger(n) || n <= 0) throw new Error(`${que} tiene que ser un entero mayor a 0 (recibido: ${n})`);
 }
 
+// Se recorren siempre en orden alfabético de SKU: dos pedidos procesados a la
+// vez que comparten SKUs tocan las filas de stock en el mismo orden y no se
+// bloquean entre sí (un deadlock de la base).
+function porSku<T>(entradas: Iterable<[string, T]>): [string, T][] {
+  return [...entradas].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
 // Un SKU comercial que es combo (tabla `kits`) se reemplaza por sus
 // componentes físicos; nunca se cuenta como una unidad física propia.
-export async function expandirAComponentes(
-  db: Queryable, storeId: string, items: ItemPedido[],
-): Promise<Map<string, number>> {
-  for (const it of items) exigirEnteroPositivo(it.cantidad, `La cantidad de ${it.sku}`);
+type MapaKits = Map<string, { sku: string; cantidad: number }[]>;
+
+async function cargarKits(db: Queryable, storeId: string, skus: string[]): Promise<MapaKits> {
   const kits = await db.query(
     `SELECT kit_sku, component_sku, cantidad FROM kits WHERE store_id = $1 AND kit_sku = ANY($2)`,
-    [storeId, items.map(i => i.sku)],
+    [storeId, skus],
   );
-  const porKit = new Map<string, { sku: string; cantidad: number }[]>();
+  const porKit: MapaKits = new Map();
   for (const k of kits.rows) {
     const lista = porKit.get(k.kit_sku as string) ?? [];
     lista.push({ sku: k.component_sku as string, cantidad: Number(k.cantidad) });
     porKit.set(k.kit_sku as string, lista);
   }
+  return porKit;
+}
+
+export async function expandirAComponentes(
+  db: Queryable, storeId: string, items: ItemPedido[],
+): Promise<Map<string, number>> {
+  for (const it of items) exigirEnteroPositivo(it.cantidad, `La cantidad de ${it.sku}`);
+  return expandirConKits(items, await cargarKits(db, storeId, items.map(i => i.sku)));
+}
+
+function expandirConKits(items: ItemPedido[], porKit: MapaKits): Map<string, number> {
   const fisicos = new Map<string, number>();
   for (const it of items) {
     const componentes = porKit.get(it.sku);
@@ -227,7 +253,7 @@ export async function reservarPedido(
   const componentes = await expandirAComponentes(db, p.storeId, p.items);
   const res: ResultadoReserva = { reservados: [], omitidos: [], insuficiente: [] };
 
-  for (const [sku, cantidad] of componentes) {
+  for (const [sku, cantidad] of porSku(componentes)) {
     const nueva = await db.query(
       `INSERT INTO reservas (store_id, canal, numero_orden, sku, cantidad) VALUES ($1,$2,$3,$4,$5)
        ON CONFLICT (store_id, canal, numero_orden, sku) DO NOTHING RETURNING id`,
@@ -257,14 +283,15 @@ export async function liberarReserva(db: Queryable, p: PedidoRef): Promise<strin
       RETURNING sku, cantidad`,
     [p.storeId, p.canal, p.numeroOrden],
   );
-  for (const r of activas.rows) {
+  const activasOrdenadas = [...activas.rows].sort((a, b) => ((a.sku as string) < (b.sku as string) ? -1 : 1));
+  for (const r of activasOrdenadas) {
     await aplicar(db, {
       storeId: p.storeId, sku: r.sku as string, dReservado: -Number(r.cantidad), evento: "liberacion",
       canal: p.canal, referencia: p.numeroOrden, motivo: `Libera reserva pedido #${p.numeroOrden}`,
       usuario: p.usuario, eventId: `liberacion:${p.canal}:${p.numeroOrden}:${r.sku}`,
     });
   }
-  return activas.rows.map(r => r.sku as string);
+  return activasOrdenadas.map(r => r.sku as string);
 }
 
 // Salida física del paquete: la reserva (si había) se convierte en egreso
@@ -280,7 +307,7 @@ export async function despacharPedido(
   const nombres = new Map(p.items.filter(i => i.nombre).map(i => [i.sku, i.nombre as string]));
   const out = { despachados: [] as string[], omitidos: [] as string[] };
 
-  for (const [sku, cantidad] of componentes) {
+  for (const [sku, cantidad] of porSku(componentes)) {
     const eventId = `despacho:${p.canal}:${p.numeroOrden}:${sku}`;
     const previo = await db.query(`SELECT 1 FROM movimientos WHERE store_id = $1 AND event_id = $2`, [p.storeId, eventId]);
     if (previo.rows.length) { out.omitidos.push(sku); continue; }
@@ -309,6 +336,164 @@ export async function despacharPedido(
   }
   await liberarReserva(db, p);
   return out;
+}
+
+// ─── Despacho por lotes (muchos pedidos en pocas consultas) ──────────────────
+
+export interface PedidoLote { numeroOrden: string; items: ItemPedido[] }
+
+// Igual que llamar a despacharPedido() para cada pedido, pero en unas pocas
+// consultas masivas en vez de ~10 por pedido: con la latencia de la base,
+// descontar cientos de pedidos de a uno tarda minutos. Mismas garantías:
+// idempotente por event_id (un pedido ya descontado se omite), los combos se
+// expanden a componentes y los SKUs se actualizan en orden fijo. Los pedidos
+// que tienen una reserva activa (poco común) van por el camino de uno en uno,
+// que sabe convertir la reserva en egreso.
+export async function despacharLote(db: Queryable, p: {
+  storeId: string; canal: string; pedidos: PedidoLote[]; esVenta?: boolean; usuario?: string;
+  motivoDe?: (numeroOrden: string) => string;
+}): Promise<{ despachados: string[]; omitidos: string[] }> {
+  const out = { despachados: [] as string[], omitidos: [] as string[] };
+  if (p.pedidos.length === 0) return out;
+
+  const ordenes = p.pedidos.map(x => x.numeroOrden);
+  const conReserva = await db.query(
+    `SELECT DISTINCT numero_orden FROM reservas WHERE store_id = $1 AND canal = $2 AND estado = 'activa' AND numero_orden = ANY($3)`,
+    [p.storeId, p.canal, ordenes],
+  );
+  const aparte = new Set(conReserva.rows.map(r => r.numero_orden as string));
+  for (const x of p.pedidos.filter(x => aparte.has(x.numeroOrden))) {
+    const r = await despacharPedido(db, { storeId: p.storeId, canal: p.canal, numeroOrden: x.numeroOrden, items: x.items, esVenta: p.esVenta, usuario: p.usuario, motivo: p.motivoDe?.(x.numeroOrden) });
+    (r.despachados.length ? out.despachados : out.omitidos).push(x.numeroOrden);
+  }
+  const lote = p.pedidos.filter(x => !aparte.has(x.numeroOrden));
+  if (lote.length === 0) return out;
+
+  for (const x of lote) for (const it of x.items) exigirEnteroPositivo(it.cantidad, `La cantidad de ${it.sku}`);
+  const kits = await cargarKits(db, p.storeId, [...new Set(lote.flatMap(x => x.items.map(i => i.sku)))]);
+
+  // (pedido, SKU físico) → unidades, ya con los combos expandidos
+  const filas: { orden: string; sku: string; cantidad: number; nombre: string }[] = [];
+  const nombrePorSku = new Map<string, string>();
+  for (const x of lote) {
+    for (const it of x.items) if (it.nombre && !nombrePorSku.has(it.sku)) nombrePorSku.set(it.sku, it.nombre);
+    for (const [sku, cantidad] of expandirConKits(x.items, kits)) filas.push({ orden: x.numeroOrden, sku, cantidad, nombre: nombrePorSku.get(sku) ?? sku });
+  }
+  filas.sort((a, b) => (a.sku < b.sku ? -1 : a.sku > b.sku ? 1 : a.orden < b.orden ? -1 : a.orden > b.orden ? 1 : 0));
+
+  const eventId = (f: { orden: string; sku: string }) => `despacho:${p.canal}:${f.orden}:${f.sku}`;
+  const nuevos = await db.query(
+    `INSERT INTO movimientos (store_id, sku, cantidad, motivo, canal, tipo, event_id, evento, referencia, usuario, created_at)
+     SELECT $1, t.sku, -t.cantidad, t.motivo, $2, $3, t.event_id, 'despacho', t.orden, $4, NOW()
+       FROM UNNEST($5::text[], $6::int[], $7::text[], $8::text[], $9::text[]) AS t(sku, cantidad, motivo, event_id, orden)
+     ON CONFLICT (store_id, event_id) WHERE event_id IS NOT NULL DO NOTHING
+     RETURNING sku, -cantidad AS unidades, referencia`,
+    [p.storeId, p.canal, p.esVenta === false ? "ajuste" : "venta", p.usuario ?? "",
+     filas.map(f => f.sku), filas.map(f => f.cantidad), filas.map(f => p.motivoDe?.(f.orden) ?? `Despacho pedido #${f.orden}`),
+     filas.map(eventId), filas.map(f => f.orden)],
+  );
+
+  const unidadesPorSku = new Map<string, number>();
+  const aplicados = new Set<string>();
+  for (const r of nuevos.rows) {
+    unidadesPorSku.set(r.sku as string, (unidadesPorSku.get(r.sku as string) ?? 0) + Number(r.unidades));
+    aplicados.add(r.referencia as string);
+  }
+  for (const x of lote) (aplicados.has(x.numeroOrden) ? out.despachados : out.omitidos).push(x.numeroOrden);
+  if (unidadesPorSku.size === 0) return out;
+
+  const skus = [...unidadesPorSku.keys()].sort();
+  await db.query(
+    `INSERT INTO stock (store_id, sku, nombre, cantidad) SELECT $1, t.sku, t.nombre, 0 FROM UNNEST($2::text[], $3::text[]) AS t(sku, nombre)
+     ON CONFLICT (store_id, sku) DO NOTHING`,
+    [p.storeId, skus, skus.map(sku => nombrePorSku.get(sku) ?? sku)],
+  );
+  // Se bloquean las filas en orden de SKU antes de actualizarlas: dos lotes o un
+  // webhook en paralelo no pueden cruzarse y bloquearse entre sí.
+  await db.query(`SELECT 1 FROM stock WHERE store_id = $1 AND sku = ANY($2) ORDER BY sku FOR UPDATE`, [p.storeId, skus]);
+  await db.query(
+    `UPDATE stock s SET cantidad = s.cantidad - t.unidades, updated_at = NOW()
+       FROM UNNEST($2::text[], $3::int[]) AS t(sku, unidades) WHERE s.store_id = $1 AND s.sku = t.sku`,
+    [p.storeId, skus, skus.map(sku => unidadesPorSku.get(sku) as number)],
+  );
+  return out;
+}
+
+// ─── Cancelaciones: devolver al stock lo que una venta había descontado ──────
+
+// Repone SOLO lo que este mismo motor había descontado de ese pedido (cada
+// egreso tiene su event_id "despacho:canal:pedido:sku"): un pedido cancelado
+// que nunca descontó nada no suma nada. Es idempotente: reponer dos veces no
+// suma dos veces. Si el pedido tenía una reserva activa, también la libera.
+export async function reponerPedido(
+  db: Queryable, p: PedidoRef & { motivo?: string },
+): Promise<string[]> {
+  await liberarReserva(db, p);
+
+  const prefijo = `despacho:${p.canal}:${p.numeroOrden}:`;
+  const egresos = await db.query(
+    `SELECT sku, -cantidad AS unidades, tipo FROM movimientos
+      WHERE store_id = $1 AND evento = 'despacho' AND left(event_id, $3::int) = $2 AND cantidad < 0 ORDER BY sku`,
+    [p.storeId, prefijo, prefijo.length],
+  );
+
+  const repuestos: string[] = [];
+  for (const e of egresos.rows) {
+    const sku = e.sku as string;
+    const { aplicado } = await aplicar(db, {
+      storeId: p.storeId, sku, dApto: Number(e.unidades), evento: "reposicion",
+      // Mismo tipo que el egreso: así el reporte de ventas neto descuenta la venta cancelada.
+      tipo: e.tipo === "venta" ? "venta" : "ajuste", canal: p.canal, referencia: p.numeroOrden,
+      motivo: p.motivo ?? `Repone pedido cancelado #${p.numeroOrden}`, usuario: p.usuario,
+      eventId: `reposicion:${p.canal}:${p.numeroOrden}:${sku}`,
+    });
+    if (aplicado) repuestos.push(sku);
+  }
+  return repuestos;
+}
+
+// ─── Punto de partida de las ventas automáticas ──────────────────────────────
+
+export interface BaseVentas { desde: Date; definidoPor: string; ultimaSync: Date | null }
+
+export async function getBaseVentas(db: Queryable, storeId: string): Promise<BaseVentas | null> {
+  const r = await db.query(`SELECT desde, definido_por, ultima_sync FROM inventario_base WHERE store_id = $1`, [storeId]);
+  const x = r.rows[0];
+  return x ? { desde: new Date(x.desde as string), definidoPor: x.definido_por as string, ultimaSync: x.ultima_sync ? new Date(x.ultima_sync as string) : null } : null;
+}
+
+export async function marcarSync(db: Queryable, storeId: string, cuando: Date): Promise<void> {
+  await db.query(`UPDATE inventario_base SET ultima_sync = $2 WHERE store_id = $1`, [storeId, cuando.toISOString()]);
+}
+
+// Fija desde cuándo se descuentan ventas solas. Se hace justo después de un
+// conteo físico: lo contado ya incluye todo lo que salió antes de ese momento.
+export async function definirBaseVentas(db: Queryable, p: { storeId: string; usuario: string; desde?: Date }): Promise<Date> {
+  const anterior = await getBaseVentas(db, p.storeId);
+  const desde = p.desde ?? new Date();
+  await db.query(
+    `INSERT INTO inventario_base (store_id, desde, definido_por) VALUES ($1,$2,$3)
+     ON CONFLICT (store_id) DO UPDATE SET desde = EXCLUDED.desde, definido_por = EXCLUDED.definido_por`,
+    [p.storeId, desde.toISOString(), p.usuario],
+  );
+  await registrarAuditoria(db, {
+    storeId: p.storeId, entidad: "inventario_base", entidadId: p.storeId, accion: anterior ? "redefinido" : "definido",
+    usuario: p.usuario, antes: anterior ? { desde: anterior.desde.toISOString() } : null, despues: { desde: desde.toISOString() },
+  });
+  return desde;
+}
+
+// Deshace una activación que no terminó: deja el punto de partida como estaba
+// antes (o sin punto de partida si no había), para poder reintentar limpio.
+export async function restaurarBaseVentas(db: Queryable, storeId: string, previa: BaseVentas | null): Promise<void> {
+  if (!previa) {
+    await db.query(`DELETE FROM inventario_base WHERE store_id = $1`, [storeId]);
+    return;
+  }
+  await db.query(
+    `UPDATE inventario_base SET desde = $2, definido_por = $3, ultima_sync = $4 WHERE store_id = $1`,
+    [storeId, previa.desde.toISOString(), previa.definidoPor, previa.ultimaSync ? previa.ultimaSync.toISOString() : null],
+  );
 }
 
 // ─── Recepciones, devoluciones y estados ─────────────────────────────────────

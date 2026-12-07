@@ -13,6 +13,11 @@ interface Recuento {
   id: number; sku: string; cantidadTeorica: number; cantidadContada: number; diferencia: number; motivo: string;
   estado: "pendiente" | "aprobado" | "rechazado"; contadoPor: string; resueltoPor: string | null; createdAt: string;
 }
+interface Ventas { desde: string; definidoPor: string; ultimaSync: string | null }
+interface ResumenSync {
+  revisados: number; descontados: number; repuestos: number; sinCambios: number; previosALaBase: number;
+  sinSku: string[]; canceladosYaEnviados: string[]; errores: number;
+}
 type Estado = "apto" | "defectuoso" | "revision";
 type Accion =
   | { tipo: "devolucion"; sku: string; nombre: string }
@@ -30,6 +35,9 @@ export default function InventarioPanel() {
   const [pendientes, setPendientes] = useState<Recuento[]>([]);
   const [resueltos, setResueltos] = useState<Recuento[]>([]);
   const [puedeAprobar, setPuedeAprobar] = useState(false);
+  const [ventas, setVentas] = useState<Ventas | null>(null);
+  const [sincronizando, setSincronizando] = useState<"activar" | "sync" | null>(null);
+  const [resumen, setResumen] = useState<ResumenSync | null>(null);
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [aviso, setAviso] = useState<string | null>(null);
@@ -54,6 +62,7 @@ export default function InventarioPanel() {
       setPendientes(d.pendientes ?? []);
       setResueltos(d.resueltos ?? []);
       setPuedeAprobar(!!d.puedeAprobar);
+      setVentas(d.ventas ?? null);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Error desconocido");
     } finally {
@@ -91,6 +100,28 @@ export default function InventarioPanel() {
     }
   }
 
+  async function correrVentas(accion: "activar_ventas" | "sincronizar_ventas") {
+    if (accion === "activar_ventas" && !confirm(
+      "¿Activar el descuento automático de ventas AHORA?\n\n" +
+      "Hacelo solo después de haber contado el stock físico y aprobado los recuentos: desde este momento cada venta pagada descuenta sola " +
+      "(y se repone si se cancela). Los pedidos ya pagados que todavía no salieron también se descuentan ahora.",
+    )) return;
+    setSincronizando(accion === "activar_ventas" ? "activar" : "sync"); setError(null); setResumen(null);
+    try {
+      const r = await fetch("/api/stock/inventario", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accion }) });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.error ?? "No se pudo completar");
+      setResumen(data.resumen);
+      await cargar();
+    } catch (e) {
+      const mensaje = e instanceof Error ? e.message : "Error";
+      await cargar(); // el estado puede haber cambiado (ej. la activación se deshizo)
+      setError(mensaje);
+    } finally {
+      setSincronizando(null);
+    }
+  }
+
   async function resolver(id: number, resolucion: "aprobar" | "rechazar") {
     const r0 = pendientes.find(p => p.id === id);
     if (resolucion === "aprobar" && r0 && !confirm(`¿Aprobar el recuento de ${r0.sku}? Se va a ajustar el stock en ${r0.diferencia > 0 ? "+" : ""}${r0.diferencia}.`)) return;
@@ -120,6 +151,52 @@ export default function InventarioPanel() {
       <p style={{ fontSize: "0.82rem", color: "var(--text-muted)", marginBottom: "1rem" }}>
         <b>Vendible</b> es lo que hay físicamente apto para vender; <b>Disponible</b> es Vendible menos lo reservado a pedidos. Las devoluciones entran a <b>En revisión</b> y no se pueden vender hasta que alguien las verifica.
       </p>
+
+      <div style={{
+        border: `1px solid ${ventas ? "rgba(16,185,129,0.4)" : "rgba(245,158,11,0.4)"}`,
+        background: ventas ? "rgba(16,185,129,0.06)" : "rgba(245,158,11,0.06)",
+        borderRadius: "var(--radius)", padding: "0.9rem 1rem", marginBottom: "1.25rem",
+      }}>
+        <div style={{ fontWeight: 700, marginBottom: "0.35rem" }}>
+          <i className={`fas ${ventas ? "fa-circle-check" : "fa-triangle-exclamation"}`} style={{ color: ventas ? "var(--success-color)" : "#f59e0b" }} />{" "}
+          Descuento automático de ventas: {ventas ? "activo" : "todavía no activado"}
+        </div>
+        {ventas ? (
+          <>
+            <div style={{ fontSize: "0.82rem", color: "var(--text-muted)" }}>
+              Activo desde {fmtFecha(ventas.desde)} (lo activó {ventas.definidoPor}).{" "}
+              {ventas.ultimaSync ? `Última sincronización: ${fmtFecha(ventas.ultimaSync)}.` : ""} Cada venta pagada descuenta sola; si se cancela antes de salir, el stock vuelve.
+              Si un pedido se cancela cuando <b>ya salió</b>, el stock vuelve recién cuando cargues la devolución (botón ↩ de la fila).
+            </div>
+            <button className="sf-btn sf-btn-secondary" style={{ marginTop: "0.6rem" }} disabled={sincronizando !== null} onClick={() => correrVentas("sincronizar_ventas")}>
+              <i className={`fas fa-rotate ${sincronizando === "sync" ? "fa-spin" : ""}`} /> Sincronizar ahora
+            </button>
+          </>
+        ) : (
+          <>
+            <ol style={{ fontSize: "0.82rem", color: "var(--text-muted)", paddingLeft: "1.2rem", margin: "0 0 0.6rem" }}>
+              <li>Al cierre del día, cuando ya salió todo lo etiquetado, <b>contá el stock físico</b> de cada SKU.</li>
+              <li>Cargá cada conteo con el botón <i className="fas fa-clipboard-list" /> de la fila y pedile a un administrador que lo apruebe.</li>
+              <li>Recién entonces, un administrador aprieta <b>Activar descuento automático</b>.</li>
+            </ol>
+            {puedeAprobar ? (
+              <button className="sf-btn" disabled={sincronizando !== null} onClick={() => correrVentas("activar_ventas")}>
+                <i className={`fas ${sincronizando === "activar" ? "fa-spinner fa-spin" : "fa-power-off"}`} /> Activar descuento automático
+              </button>
+            ) : <span style={{ fontSize: "0.78rem", color: "var(--text-muted)" }}>Solo un administrador puede activarlo.</span>}
+          </>
+        )}
+
+        {resumen && (
+          <div style={{ marginTop: "0.7rem", fontSize: "0.82rem", borderTop: "1px solid var(--border-color)", paddingTop: "0.6rem" }}>
+            <b>{resumen.descontados}</b> pedido{resumen.descontados !== 1 ? "s" : ""} descontado{resumen.descontados !== 1 ? "s" : ""}, <b>{resumen.repuestos}</b> repuesto{resumen.repuestos !== 1 ? "s" : ""} por cancelación
+            ({resumen.revisados} revisados{resumen.previosALaBase ? `, ${resumen.previosALaBase} anteriores al punto de partida ignorados` : ""}).
+            {resumen.errores > 0 && <div style={{ color: "var(--error-color)" }}>{resumen.errores} pedido(s) dieron error: volvé a sincronizar para reintentar.</div>}
+            {resumen.sinSku.length > 0 && <div style={{ color: "#f59e0b" }}>Sin SKU, hay que revisarlos a mano: #{resumen.sinSku.slice(0, 15).join(", #")}{resumen.sinSku.length > 15 ? "…" : ""}</div>}
+            {resumen.canceladosYaEnviados.length > 0 && <div style={{ color: "#f59e0b" }}>Cancelados que ya habían salido (cargá la devolución cuando vuelvan): #{resumen.canceladosYaEnviados.slice(0, 15).join(", #")}</div>}
+          </div>
+        )}
+      </div>
 
       {error && <div className="sf-alert sf-alert-warning" style={{ marginBottom: "1rem" }}><i className="fas fa-circle-exclamation" /><span>{error}</span></div>}
       {aviso && <div className="sf-alert" style={{ marginBottom: "1rem" }}><i className="fas fa-circle-info" /><span>{aviso}</span></div>}

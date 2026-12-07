@@ -1,8 +1,11 @@
 const TN_API = "https://api.tiendanube.com/v1";
 
-// Registra (si no existe ya) la suscripción al webhook order/paid para
-// que Tienda Nube avise apenas se paga una venta, en vez de depender
-// del export manual a Andreani para descontar stock.
+// Avisos que necesita ShipFlow: pedido pagado (descuenta stock) y pedido
+// cancelado / pago anulado (lo repone).
+const EVENTOS = ["order/paid", "order/cancelled", "order/voided"];
+
+// Registra (si no existen ya) las suscripciones a esos webhooks para que
+// Tienda Nube avise apenas cambia una venta.
 export async function registerTnWebhook(storeId: number, accessToken: string): Promise<void> {
   const webhookUrl = process.env.TN_REDIRECT_URI
     ? new URL("/api/webhooks/tiendanube", new URL(process.env.TN_REDIRECT_URI).origin).toString()
@@ -18,19 +21,19 @@ export async function registerTnWebhook(storeId: number, accessToken: string): P
     "Content-Type": "application/json",
   };
 
+  let existentes: { event: string; url: string }[] = [];
   const listRes = await fetch(`${TN_API}/${storeId}/webhooks`, { headers });
-  if (listRes.ok) {
-    const existing = await listRes.json() as { event: string; url: string }[];
-    const yaExiste = existing.some((w) => w.event === "order/paid" && w.url === webhookUrl);
-    if (yaExiste) return;
-  }
+  if (listRes.ok) existentes = await listRes.json() as { event: string; url: string }[];
 
-  const createRes = await fetch(`${TN_API}/${storeId}/webhooks`, {
-    method: "POST",
-    headers,
-    body: JSON.stringify({ event: "order/paid", url: webhookUrl }),
-  });
-  if (!createRes.ok) {
-    console.error("[tnWebhooks] error registrando webhook:", await createRes.text());
+  for (const event of EVENTOS) {
+    if (existentes.some((w) => w.event === event && w.url === webhookUrl)) continue;
+    const createRes = await fetch(`${TN_API}/${storeId}/webhooks`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ event, url: webhookUrl }),
+    });
+    if (!createRes.ok) {
+      console.error(`[tnWebhooks] error registrando webhook ${event}:`, await createRes.text());
+    }
   }
 }

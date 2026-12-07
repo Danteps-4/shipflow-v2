@@ -21,22 +21,36 @@ function getPool(connectionString: string): Pool {
 // Ejecuta `fn` dentro de una transacción: si lanza, se hace ROLLBACK y no
 // queda ningún cambio a medias. Por defecto usa DATABASE_URL; los scripts de
 // prueba pasan explícitamente la URL de staging.
+const ES_REINTENTABLE = new Set(["40P01", "40001"]); // deadlock detectado / fallo de serialización
+
+// Ejecuta `fn` dentro de una transacción: si lanza, se hace ROLLBACK y no
+// queda ningún cambio a medias. Por defecto usa DATABASE_URL; los scripts de
+// prueba pasan explícitamente la URL de staging. Si la base aborta la
+// transacción por un bloqueo cruzado con otra (deadlock), se reintenta sola:
+// `fn` solo hace consultas, así que repetirla desde cero es seguro.
 export async function conTransaccion<T>(
   fn: (db: Queryable) => Promise<T>,
   connectionString: string | undefined = process.env.DATABASE_URL,
 ): Promise<T> {
   if (!connectionString) throw new Error("No hay cadena de conexión: DATABASE_URL no está configurada.");
-  const client = await getPool(connectionString).connect();
-  try {
-    await client.query("BEGIN");
-    const resultado = await fn(client as unknown as Queryable);
-    await client.query("COMMIT");
-    return resultado;
-  } catch (e) {
-    try { await client.query("ROLLBACK"); } catch { /* la conexión ya cayó: nada más que hacer */ }
-    throw e;
-  } finally {
-    client.release();
+  for (let intento = 1; ; intento++) {
+    const client = await getPool(connectionString).connect();
+    try {
+      await client.query("BEGIN");
+      const resultado = await fn(client as unknown as Queryable);
+      await client.query("COMMIT");
+      return resultado;
+    } catch (e) {
+      try { await client.query("ROLLBACK"); } catch { /* la conexión ya cayó: nada más que hacer */ }
+      const codigo = (e as { code?: string }).code;
+      if (intento < 5 && codigo && ES_REINTENTABLE.has(codigo)) {
+        await new Promise(r => setTimeout(r, 25 * intento + Math.random() * 50));
+        continue;
+      }
+      throw e;
+    } finally {
+      client.release();
+    }
   }
 }
 

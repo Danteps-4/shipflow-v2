@@ -6,7 +6,7 @@ import { PGlite } from "@electric-sql/pglite";
 import {
   Queryable, migrarInventario, aplicar, reservarPedido, liberarReserva, despacharPedido,
   registrarRecepcion, ingresarDevolucion, moverEntreEstados, getDisponibilidad, expandirAComponentes,
-  crearRecuento, resolverRecuento, listarRecuentos,
+  crearRecuento, resolverRecuento, listarRecuentos, reponerPedido, getBaseVentas, definirBaseVentas, despacharLote,
 } from "../lib/inventario";
 
 const S = "TIENDA-TEST";
@@ -283,5 +283,107 @@ describe("Recuentos y auditoría", () => {
     assert.deepEqual(a.rows[1].despues, { apto: 100, reservado: 0, defectuoso: 1, enRevision: 1 });
     assert.equal(a.rows[1].accion, "revision->defectuoso");
     assert.equal(a.rows[1].motivo, "Caja rota");
+  });
+});
+
+describe("Cancelaciones y punto de partida", () => {
+  beforeEach(preparar);
+
+  it("cancelar un pedido ya descontado devuelve exactamente lo descontado (combo incluido) y es idempotente", async () => {
+    await tx(db => despacharPedido(db, { ...pedido("C1"), items: [{ sku: "ABDOMEN-BRAZOS-GLUTEOS", cantidad: 2 }] }));
+    assert.equal((await estado("GLUTEOS")).fisico, 98);
+    const r1 = await tx(db => reponerPedido(db, pedido("C1")));
+    assert.deepEqual(r1.sort(), ["ABDOMEN-BRAZOS", "GLUTEOS"]);
+    assert.equal((await estado("GLUTEOS")).fisico, 100);
+    assert.equal((await estado("ABDOMEN-BRAZOS")).fisico, 100);
+    assert.deepEqual(await tx(db => reponerPedido(db, pedido("C1"))), [], "la segunda vez no suma nada");
+    assert.equal((await estado("GLUTEOS")).fisico, 100);
+  });
+
+  it("cancelar un pedido que nunca descontó no suma nada (no inventa stock)", async () => {
+    assert.deepEqual(await tx(db => reponerPedido(db, pedido("NUNCA"))), []);
+    assert.equal((await estado("ABDOMEN")).fisico, 100);
+  });
+
+  it("la venta cancelada se netea en el reporte de ventas (venta -2 y reposición +2 = 0)", async () => {
+    await tx(db => despacharPedido(db, { ...pedido("C2"), items: [{ sku: "ABDOMEN", cantidad: 2 }] }));
+    await tx(db => reponerPedido(db, pedido("C2")));
+    const v = await pg.query<{ u: string }>(`SELECT COALESCE(SUM(-cantidad),0) AS u FROM movimientos WHERE store_id = $1 AND tipo = 'venta'`, [S]);
+    assert.equal(Number(v.rows[0].u), 0);
+  });
+
+  it("cancelar un pedido reservado (no descontado) libera la reserva", async () => {
+    await tx(db => reservarPedido(db, { ...pedido("C3"), items: [{ sku: "ABDOMEN", cantidad: 4 }] }));
+    await tx(db => reponerPedido(db, pedido("C3")));
+    assert.deepEqual(await estado("ABDOMEN"), { sku: "ABDOMEN", fisico: 100, reservado: 0, disponible: 100, defectuoso: 0, enRevision: 0 });
+  });
+
+  it("el punto de partida se guarda, se puede redefinir y queda auditado", async () => {
+    assert.equal(await tx(db => getBaseVentas(db, S)), null);
+    const t1 = new Date("2026-12-10T21:00:00Z");
+    await tx(db => definirBaseVentas(db, { storeId: S, usuario: "dante", desde: t1 }));
+    assert.equal((await tx(db => getBaseVentas(db, S)))?.desde.toISOString(), t1.toISOString());
+    await tx(db => definirBaseVentas(db, { storeId: S, usuario: "dante", desde: new Date("2026-12-11T21:00:00Z") }));
+    const a = await pg.query<{ accion: string }>(`SELECT accion FROM auditoria WHERE entidad = 'inventario_base' ORDER BY id`);
+    assert.deepEqual(a.rows.map(x => x.accion), ["definido", "redefinido"]);
+  });
+});
+
+describe("Despacho por lotes", () => {
+  beforeEach(preparar);
+
+  const PEDIDOS = [
+    { numeroOrden: "L1", items: [{ sku: "ABDOMEN", cantidad: 1 }] },
+    { numeroOrden: "L2", items: [{ sku: "ABDOMEN-BRAZOS-GLUTEOS", cantidad: 2 }] },
+    { numeroOrden: "L3", items: [{ sku: "ABDOMEN-BRAZOS-GLUTEOS", cantidad: 1 }, { sku: "GLUTEOS-ABDOMEN", cantidad: 1 }, { sku: "GLUTEOS", cantidad: 2 }] },
+    { numeroOrden: "L4", items: [{ sku: "NUEVO", nombre: "Producto nuevo", cantidad: 3 }] },
+    { numeroOrden: "L5", items: [{ sku: "ABDOMEN", cantidad: 1 }, { sku: "ABDOMEN", cantidad: 4 }] },
+  ];
+
+  async function foto() {
+    const st = await pg.query(`SELECT sku, nombre, cantidad FROM stock WHERE store_id = $1 ORDER BY sku`, [S]);
+    const mv = await pg.query(`SELECT sku, tipo, canal, motivo, SUM(cantidad)::int AS total, COUNT(*)::int AS filas FROM movimientos WHERE store_id = $1 AND event_id IS NOT NULL GROUP BY sku, tipo, canal, motivo ORDER BY sku, motivo`, [S]);
+    return { stock: st.rows, movs: mv.rows };
+  }
+
+  it("da exactamente el mismo stock e historial que descontar pedido por pedido", async () => {
+    for (const x of PEDIDOS) await tx(db => despacharPedido(db, { ...pedido(x.numeroOrden), items: x.items, motivo: `Venta TN #${x.numeroOrden}` }));
+    const deUnoEnUno = await foto();
+
+    await pg.exec(`DELETE FROM movimientos; DELETE FROM stock; DELETE FROM reservas;`);
+    await pg.exec(`INSERT INTO stock (store_id, sku, nombre, cantidad) VALUES ('${S}','ABDOMEN','ABDOMEN',100),('${S}','ABDOMEN-BRAZOS','ABDOMEN-BRAZOS',100),('${S}','GLUTEOS','GLUTEOS',100)`);
+    const r = await tx(db => despacharLote(db, { storeId: S, canal: "tiendanube", pedidos: PEDIDOS, motivoDe: o => `Venta TN #${o}` }));
+    assert.deepEqual(r.despachados.sort(), ["L1", "L2", "L3", "L4", "L5"]);
+    assert.deepEqual(await foto(), deUnoEnUno);
+  });
+
+  it("es idempotente: repetir el mismo lote (o parte) no descuenta dos veces", async () => {
+    await tx(db => despacharLote(db, { storeId: S, canal: "tiendanube", pedidos: PEDIDOS.slice(0, 3) }));
+    const antes = await foto();
+    const r = await tx(db => despacharLote(db, { storeId: S, canal: "tiendanube", pedidos: PEDIDOS }));
+    assert.deepEqual(r.omitidos.sort(), ["L1", "L2", "L3"]);
+    assert.deepEqual(r.despachados.sort(), ["L4", "L5"]);
+    const despues = await foto();
+    const gluteos = (f: { stock: unknown[] }) => (f.stock as { sku: string; cantidad: number }[]).find(x => x.sku === "GLUTEOS")?.cantidad;
+    assert.equal(gluteos(despues), gluteos(antes), "GLUTEOS no se descontó de nuevo");
+  });
+
+  it("un pedido con reserva activa va por el camino que la convierte en egreso (sin descontar dos veces)", async () => {
+    await tx(db => reservarPedido(db, { ...pedido("R1"), items: [{ sku: "ABDOMEN", cantidad: 3 }] }));
+    await tx(db => despacharLote(db, { storeId: S, canal: "tiendanube", pedidos: [{ numeroOrden: "R1", items: [{ sku: "ABDOMEN", cantidad: 3 }] }, { numeroOrden: "R2", items: [{ sku: "ABDOMEN", cantidad: 1 }] }] }));
+    assert.deepEqual(await estado("ABDOMEN"), { sku: "ABDOMEN", fisico: 96, reservado: 0, disponible: 96, defectuoso: 0, enRevision: 0 });
+  });
+
+  it("un lote vacío no hace nada y un lote chico se puede cancelar después", async () => {
+    assert.deepEqual(await tx(db => despacharLote(db, { storeId: S, canal: "tiendanube", pedidos: [] })), { despachados: [], omitidos: [] });
+    await tx(db => despacharLote(db, { storeId: S, canal: "tiendanube", pedidos: [PEDIDOS[1]] }));
+    assert.equal((await estado("GLUTEOS")).fisico, 98);
+    await tx(db => reponerPedido(db, pedido("L2")));
+    assert.equal((await estado("GLUTEOS")).fisico, 100);
+  });
+
+  it("rechaza cantidades inválidas sin tocar nada", async () => {
+    await assert.rejects(tx(db => despacharLote(db, { storeId: S, canal: "tiendanube", pedidos: [{ numeroOrden: "X", items: [{ sku: "ABDOMEN", cantidad: 0 }] }] })), /entero mayor a 0/);
+    assert.equal((await estado("ABDOMEN")).fisico, 100);
   });
 });
