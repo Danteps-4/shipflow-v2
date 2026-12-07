@@ -1,14 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
-import { readTokens } from "@/lib/tnTokens";
-import { getSessionUserId } from "@/lib/getSessionUser";
+import { getTienda } from "@/lib/tiendaActiva";
 import { requireModule } from "@/lib/permissions";
 import { conTransaccion, inventarioV2Activo, asegurarEsquemaInventario } from "@/lib/inventarioTx";
 import {
   getInventario, listarRecuentos, crearRecuento, resolverRecuento, ingresarDevolucion, moverEntreEstados, EstadoStock,
 } from "@/lib/inventario";
-import { leerBase, activarVentas, sincronizarVentas, sincronizarEnSegundoPlano, CanalesVentas } from "@/lib/ventas";
-import { getMlConexionByStoreId } from "@/lib/mlDb";
-import { getValidMlAccessToken } from "@/lib/mlTokens";
+import { leerBase, activarVentas, sincronizarVentas, sincronizarEnSegundoPlano } from "@/lib/ventas";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -20,24 +17,6 @@ export const dynamic = "force-dynamic";
 
 async function getStoreId(req: NextRequest): Promise<string | null> {
   return (await getTienda(req))?.storeId ?? null;
-}
-
-// La tienda activa y los canales de venta conectados (Tienda Nube y Mercado Libre).
-async function getTienda(req: NextRequest): Promise<{ storeId: string; canales: CanalesVentas } | null> {
-  const sfUserId = await getSessionUserId(req);
-  if (!sfUserId) return null;
-  const tokens = readTokens(sfUserId);
-  if (!tokens) return null;
-  const storeId = String(tokens.user_id);
-  const canales: CanalesVentas = { tn: { accessToken: tokens.access_token } };
-  try {
-    const ml = await getMlConexionByStoreId(storeId);
-    const mlToken = ml ? await getValidMlAccessToken(storeId) : null;
-    if (ml && mlToken) canales.ml = { accessToken: mlToken, mlUserId: String(ml.ml_user_id) };
-  } catch (e) {
-    console.error("[inventario] Mercado Libre no disponible:", e instanceof Error ? e.message : e);
-  }
-  return { storeId, canales };
 }
 
 const ESTADOS: EstadoStock[] = ["apto", "defectuoso", "revision"];

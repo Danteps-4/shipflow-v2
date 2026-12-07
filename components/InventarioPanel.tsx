@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, useCallback } from "react";
+import SkusPanel from "./SkusPanel";
 
 // Pestaña "Inventario" de /stock: estados de stock (reservado, defectuoso, en
 // revisión), devoluciones, reclasificaciones y recuentos con aprobación.
@@ -203,6 +204,8 @@ export default function InventarioPanel() {
           );
         })}
       </div>
+
+      <SkusPanel onCambio={cargar} />
 
       {error && <div className="sf-alert sf-alert-warning" style={{ marginBottom: "1rem" }}><i className="fas fa-circle-exclamation" /><span>{error}</span></div>}
       {aviso && <div className="sf-alert" style={{ marginBottom: "1rem" }}><i className="fas fa-circle-info" /><span>{aviso}</span></div>}

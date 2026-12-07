@@ -23,7 +23,7 @@ export interface Queryable {
 
 export type Evento =
   | "reserva" | "liberacion" | "despacho" | "recepcion"
-  | "devolucion" | "reclasificacion" | "recuento" | "reposicion";
+  | "devolucion" | "reclasificacion" | "recuento" | "reposicion" | "fusion";
 
 export type EstadoStock = "apto" | "defectuoso" | "revision";
 
@@ -98,6 +98,16 @@ export async function migrarInventario(db: Queryable): Promise<void> {
      )`,
     `ALTER TABLE inventario_base ADD COLUMN IF NOT EXISTS ultima_sync TIMESTAMPTZ`,
     `ALTER TABLE inventario_base ADD COLUMN IF NOT EXISTS ultima_sync_ml TIMESTAMPTZ`,
+    // Un SKU que en las tiendas figura con otro nombre (error de tipeo, con espacios, etc.) y que en
+    // stock se cuenta como otro SKU: las ventas se descuentan del SKU canónico.
+    `CREATE TABLE IF NOT EXISTS sku_alias (
+       store_id   TEXT NOT NULL,
+       alias      TEXT NOT NULL,
+       sku        TEXT NOT NULL,
+       creado_por TEXT NOT NULL DEFAULT '',
+       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+       PRIMARY KEY (store_id, alias)
+     )`,
   ];
   for (const sentencia of ddl) await db.query(sentencia);
 }
@@ -133,11 +143,19 @@ async function cargarKits(db: Queryable, storeId: string, skus: string[]): Promi
   return porKit;
 }
 
+// Cambia cada SKU que tiene alias por su SKU canónico (ver tabla sku_alias).
+export async function aplicarAlias(db: Queryable, storeId: string, skus: string[]): Promise<Map<string, string>> {
+  const r = await db.query(`SELECT alias, sku FROM sku_alias WHERE store_id = $1 AND alias = ANY($2)`, [storeId, skus]);
+  return new Map(r.rows.map(x => [x.alias as string, x.sku as string]));
+}
+
 export async function expandirAComponentes(
   db: Queryable, storeId: string, items: ItemPedido[],
 ): Promise<Map<string, number>> {
   for (const it of items) exigirEnteroPositivo(it.cantidad, `La cantidad de ${it.sku}`);
-  return expandirConKits(items, await cargarKits(db, storeId, items.map(i => i.sku)));
+  const alias = await aplicarAlias(db, storeId, items.map(i => i.sku));
+  const canonicos = items.map(i => ({ ...i, sku: alias.get(i.sku) ?? i.sku }));
+  return expandirConKits(canonicos, await cargarKits(db, storeId, canonicos.map(i => i.sku)));
 }
 
 function expandirConKits(items: ItemPedido[], porKit: MapaKits): Map<string, number> {
@@ -371,6 +389,8 @@ export async function despacharLote(db: Queryable, p: {
   if (lote.length === 0) return out;
 
   for (const x of lote) for (const it of x.items) exigirEnteroPositivo(it.cantidad, `La cantidad de ${it.sku}`);
+  const alias = await aplicarAlias(db, p.storeId, [...new Set(lote.flatMap(x => x.items.map(i => i.sku)))]);
+  if (alias.size) for (const x of lote) x.items = x.items.map(i => ({ ...i, sku: alias.get(i.sku) ?? i.sku }));
   const kits = await cargarKits(db, p.storeId, [...new Set(lote.flatMap(x => x.items.map(i => i.sku)))]);
 
   // (pedido, SKU físico) → unidades, ya con los combos expandidos
