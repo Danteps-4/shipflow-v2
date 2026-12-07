@@ -124,6 +124,14 @@ export const NAV_GROUPS: Apartado[] = [
       { href: "/importaciones/recepcion", icon: "fas fa-box-open", label: "Recepción (Escaneo)" },
     ],
   },
+  {
+    label: "Abastecimiento",
+    module: "abastecimiento",
+    subApartados: [
+      { href: "/abastecimiento", icon: "fas fa-dolly", label: "Pedidos a China" },
+      { href: "/abastecimiento/recepcion", icon: "fas fa-box-open", label: "Recepción (Escaneo)" },
+    ],
+  },
 ];
 
 export const ALL_HREFS: string[] = NAV_GROUPS.flatMap((g) => g.subApartados.map((s) => s.href));

@@ -14,6 +14,7 @@
     "test:importaciones:staging": "tsx tests/importaciones.staging.ts",
     "dev:staging": "node scripts/dev-staging.mjs",
     "test:ventas": "tsx tests/ventasTn.test.ts",
+    "test:abastecimiento": "tsx tests/abastecimiento.test.ts",
     "test:skus": "tsx tests/conciliacionSkus.test.ts",
     "test:ventas:ml": "tsx tests/ventasMl.test.ts",
     "test:ventas:ml:staging": "tsx tests/ventasMl.staging.ts",

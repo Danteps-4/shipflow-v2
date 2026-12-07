@@ -212,6 +212,20 @@ const TOOL_GROUPS = [
       },
     ],
   },
+  {
+    label: "Abastecimiento",
+    module: "abastecimiento" as ModuleKey,
+    tools: [
+      {
+        href: "/abastecimiento",
+        icon: "fas fa-dolly",
+        color: "#f97316",
+        title: "Pedidos a China",
+        description: "Pedidos a Jean, envíos con su tracking y qué hay en camino: cuánto viene, cuándo llega y qué está atrasado.",
+        tags: ["Compras", "En camino", "China"],
+      },
+    ],
+  },
 ];
 
 export default function HomePage() {

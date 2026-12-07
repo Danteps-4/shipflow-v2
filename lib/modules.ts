@@ -9,6 +9,7 @@ export const MODULE_KEYS = [
   "deposito",
   "despacho",
   "importaciones",
+  "abastecimiento",
   "publicidad",
   "redes",
 ] as const;
@@ -28,6 +29,7 @@ export const MODULE_LABELS: Record<ModuleKey, string> = {
   deposito: "Depósito",
   despacho: "Despacho",
   importaciones: "Importaciones",
+  abastecimiento: "Abastecimiento",
   publicidad: "Publicidad",
   redes: "Redes Sociales",
 };
