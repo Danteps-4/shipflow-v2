@@ -1,7 +1,11 @@
 // Corre con: npm run test:abastecimiento
-import { describe, it } from "node:test";
+import { describe, it, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { PGlite } from "@electric-sql/pglite";
+import { migrarInventario, type Queryable } from "../lib/inventario";
+import { migrarAbastecimiento, leerAbastecimiento } from "../lib/abastecimiento";
 import { planificarImportacion, skuDeProducto, fechaISO } from "../lib/abastecimientoImport";
+import { aplicarPlan } from "../lib/abastecimientoImportar";
 
 // fecha | tracking | cantidad | producto | DAP | Pagué | TC | declarado | impuestos | total | llegada | días | nota
 const fila = (c: Partial<Record<number, string>>) => Array.from({ length: 13 }, (_, i) => c[i] ?? "").join("\t");
@@ -100,8 +104,72 @@ describe("Importación de la planilla: pagos", () => {
     assert.ok(p.advertencias.some(a => /fila copiada/.test(a)));
     assert.equal(p.pedidos[1].advertencias.some(a => /duplicado/.test(a)), true);
   });
+  it("al repartir una transferencia que casi cuadra, los centavos cierran exacto (nunca se reparte de más)", () => {
+    // Caso real de la planilla: 4 pedidos pagados con una sola transferencia de 41.466,51
+    const p = planificarImportacion([
+      pedido("28/10/2026", "111", 576, "ABS", 8522, "$41,466.51", "$1,650"),
+      pedido("1/11/2026", "222", 576, "ABS+BRAZOS", 13036, "", ""),
+      pedido("1/11/2026", "333", 576, "GLUTEOS", 11476, "", ""),
+      pedido("1/11/2026", "444", 576, "ABS", 8522, "", ""),
+    ].join("\n"));
+    const g = p.pagos[0];
+    assert.equal(g.estado, "ok");
+    assert.equal(Math.round(g.asignaciones.reduce((t, a) => t + a.montoUsd, 0) * 100) / 100, 41466.51);
+    assert.equal(g.comisionUsd, 0);
+  });
   it("sin DAP no se inventa costo y se avisa", () => {
     const p = planificarImportacion(pedido("1/12/2026", "", 10, "ABS", 0, "", ""));
     assert.ok(p.pedidos[0].advertencias.some(a => /No tiene DAP/.test(a)));
+  });
+});
+
+describe("Importación de la planilla: carga en la base", () => {
+  let pg: PGlite;
+  const db = () => pg as unknown as Queryable;
+  const S = "TIENDA-IMPORT";
+  const planilla = [
+    pedido("19/11/2026", "", 576, "ABS", 8522, "", "", "", ""), // todavía con Jean (sin transferencia previa que lo absorba)
+    pedido("11/10/2026", "111", 216, "ABS", 10787, "$11,163.47", "$1,604", "", "$3,120,109.00"), mas(144, "GLUTEOS + CyTx3000"),
+    pedido("1/11/2026", "222", 576, "ABS+BRAZOS", 13036, "$7,088.18", "$1,650", "Pague el 50%", "$3,271,709.00"),
+    pedido("2/11/2026", "222", 100, "GLUTEOS", 1000, "", "", "Pague el 50%", "$500.00"), // tracking repetido, pero con impuestos: viajó
+    pedido("20/11/2026", "333", 400, "NEGRO", 3507, "$3,542.07", "$1,650"),
+  ].join("\n");
+
+  beforeEach(async () => {
+    pg = new PGlite();
+    await pg.exec(`
+      CREATE TABLE stock (store_id TEXT NOT NULL, sku TEXT NOT NULL, nombre TEXT NOT NULL DEFAULT '', cantidad INTEGER NOT NULL DEFAULT 0,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), destacado BOOLEAN NOT NULL DEFAULT false, importado BOOLEAN NOT NULL DEFAULT false, PRIMARY KEY (store_id, sku));
+      CREATE TABLE movimientos (id SERIAL PRIMARY KEY, store_id TEXT NOT NULL, sku TEXT NOT NULL, cantidad INTEGER NOT NULL, motivo TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), canal TEXT NOT NULL DEFAULT 'tiendanube', tipo TEXT NOT NULL DEFAULT 'ajuste');
+      CREATE TABLE kits (store_id TEXT NOT NULL, kit_sku TEXT NOT NULL, component_sku TEXT NOT NULL, cantidad INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (store_id, kit_sku, component_sku));
+    `);
+    await migrarInventario(db());
+    await migrarAbastecimiento(db());
+  });
+
+  it("crea pedidos, envíos, costos y pagos; la deuda guardada es la del plan y el stock no se toca", async () => {
+    const plan = planificarImportacion(planilla);
+    const r = await aplicarPlan(db(), plan, { storeId: S, usuario: "Carga" });
+    assert.deepEqual(r, { pedidos: 4, envios: 3, pagos: 2 }); // el NEGRO se omite; el repetido viaja sin tracking; el último sigue con Jean
+    const a = await leerAbastecimiento(db(), S);
+    assert.equal(a.deuda.saldoUsd, plan.resumen.saldoUsd);
+    assert.equal(a.deuda.comisionesUsd, plan.resumen.comisionesUsd);
+    assert.equal(a.envios.length, 3);
+    assert.deepEqual(a.envios.map(e => e.tracking).sort(), ["111", "222", null].sort());
+    assert.ok(a.envios.every(e => e.estado === "en_transito"));
+    assert.equal(a.envios.find(e => e.tracking === "111")!.impuestosArs, 3120109);
+    assert.equal(a.pedidos.find(p => p.estado === "con_jean")!.lineas[0].sku, "ABDOMEN");
+    assert.equal(a.pedidos.find(p => p.lineas.some(l => l.sku === "ABDOMEN-BRAZOS"))!.saldoUsd, 6518);
+    assert.ok(a.pedidos.some(p => /repetido/.test(p.nota)));
+    assert.equal((await pg.query<{ n: number }>(`SELECT count(*)::int AS n FROM stock`)).rows[0].n, 0);
+    assert.equal((await pg.query<{ n: number }>(`SELECT count(*)::int AS n FROM movimientos`)).rows[0].n, 0);
+  });
+
+  it("no se puede cargar dos veces la misma planilla en la tienda", async () => {
+    const plan = planificarImportacion(planilla);
+    await aplicarPlan(db(), plan, { storeId: S, usuario: "Carga" });
+    await assert.rejects(aplicarPlan(db(), plan, { storeId: S, usuario: "Carga" }), /ya tiene pedidos cargados/);
+    assert.equal((await leerAbastecimiento(db(), S)).pedidos.length, 4);
   });
 });

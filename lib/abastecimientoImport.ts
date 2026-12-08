@@ -11,6 +11,7 @@ export interface PedidoPlan {
   clave: number; fila: number; fecha: string; tracking: string | null; lineas: LineaPlan[];
   costoUsd: number | null; pct: number; declaradoUsd: number | null; impuestosArs: number | null; eta: string | null; nota: string;
   advertencias: string[]; omitido: boolean;
+  creaEnvio: boolean; // tiene tracking, o ya pagó impuestos de aduana (o sea que viajó aunque falte el tracking)
 }
 export interface AsignacionPlan { pedidoClave: number; montoUsd: number }
 export interface PagoPlan {
@@ -20,7 +21,7 @@ export interface PagoPlan {
 }
 export interface Plan {
   pedidos: PedidoPlan[]; pagos: PagoPlan[]; advertencias: string[];
-  resumen: { pedidos: number; omitidos: number; conTracking: number; sinTracking: number; costoUsd: number; pagadoUsd: number; saldoUsd: number; comisionesUsd: number; pagosARevisar: number };
+  resumen: { pedidos: number; omitidos: number; conTracking: number; sinTracking: number; envios: number; costoUsd: number; pagadoUsd: number; saldoUsd: number; comisionesUsd: number; pagosARevisar: number };
 }
 
 // Producto de la planilla → SKU. Un producto que no está acá se avisa y no se importa.
@@ -39,6 +40,15 @@ const num = (t: string | undefined): number | null => {
   return Number.isFinite(v) ? v : null;
 };
 const redondear = (x: number) => Math.round(x * 100) / 100;
+
+// Al repartir un monto en partes proporcionales y redondear cada una, la suma puede correrse unos centavos:
+// la diferencia se le carga a la última parte para que cierre exacto.
+function cerrarCentavos(partes: number[], objetivo: number): number[] {
+  if (partes.length === 0) return partes;
+  const r = [...partes];
+  r[r.length - 1] = redondear(r[r.length - 1] + (objetivo - r.reduce((t, x) => t + x, 0)));
+  return r;
+}
 
 export function fechaISO(t: string): string | null {
   const m = t.trim().match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
@@ -76,7 +86,7 @@ export function planificarImportacion(tsv: string, opts: { hoy?: string } = {}):
       const p: PedidoPlan = {
         clave: pedidos.length + 1, fila, fecha: fecha ?? "", tracking: (c[1] ?? "").trim() || null, lineas: [],
         costoUsd: num(c[4]), pct: porcentajeDeNota(c[12] ?? ""), declaradoUsd: num(c[7]), impuestosArs: num(c[8]),
-        eta: fechaISO(c[10] ?? ""), nota: (c[12] ?? "").trim(), advertencias: [], omitido: false,
+        eta: fechaISO(c[10] ?? ""), nota: (c[12] ?? "").trim(), advertencias: [], omitido: false, creaEnvio: false,
       };
       if (!fecha) { p.advertencias.push(`Fecha inválida "${c[0]}"`); p.omitido = true; }
       if (!(p.costoUsd && p.costoUsd > 0)) p.advertencias.push("No tiene DAP (costo) cargado");
@@ -105,6 +115,8 @@ export function planificarImportacion(tsv: string, opts: { hoy?: string } = {}):
       p.tracking = null;
     } else vistos.set(p.tracking!, p);
   }
+
+  for (const p of pedidos) p.creaEnvio = !p.omitido && (!!p.tracking || p.impuestosArs !== null);
 
   // Pagos. La columna "Pagué" aparece en la primera fila de un grupo de pedidos que se pagaron con la misma transferencia;
   // los pedidos siguientes sin "Pagué" pertenecen a ese grupo hasta que aparece la próxima transferencia.
@@ -156,14 +168,14 @@ export function planificarImportacion(tsv: string, opts: { hoy?: string } = {}):
     } else if (cuadra) {
       // Transferencia levemente menor a lo esperado (hasta -0,5%): sin comisión, se reparte todo proporcionalmente.
       comisionUsd = 0; ajusteUsd = redondear(monto - sumaEsperada);
-      asignaciones = grupo.map((g, k) => ({ pedidoClave: g.clave, montoUsd: redondear(esperado[k] * monto / sumaEsperada) }));
+      { const partes = cerrarCentavos(esperado.map(e => redondear(e * monto / sumaEsperada)), monto); asignaciones = grupo.map((g, k) => ({ pedidoClave: g.clave, montoUsd: partes[k] })); }
       detalle = `Casi cuadra: ${pctTexto} del DAP; se transfirió USD ${Math.abs(ajusteUsd).toFixed(2)} menos de lo esperado, sin comisión`;
     } else {
       // No hay combinación razonable: se asigna como mucho lo esperado y el resto queda como comisión a revisar.
       const base = evaluar(intentos[0].pcts);
       const aplicado = Math.min(monto, base.suma);
       comisionUsd = redondear(monto - aplicado); ajusteUsd = redondear(monto - base.suma);
-      asignaciones = grupo.map((g, k) => ({ pedidoClave: g.clave, montoUsd: base.suma > 0 ? redondear(base.esperado[k] * aplicado / base.suma) : 0 }));
+      { const partes = base.suma > 0 ? cerrarCentavos(base.esperado.map(e => redondear(e * aplicado / base.suma)), aplicado) : base.esperado.map(() => 0); asignaciones = grupo.map((g, k) => ({ pedidoClave: g.clave, montoUsd: partes[k] })); }
       detalle = `NO CUADRA: se transfirieron USD ${monto.toFixed(2)} y lo esperado para ${grupo.length} pedido(s) es USD ${base.suma.toFixed(2)} (${Number.isNaN(base.c) ? "—" : (base.c * 100).toFixed(1) + "%"} de diferencia)`;
     }
     pagos.push({
@@ -190,6 +202,7 @@ export function planificarImportacion(tsv: string, opts: { hoy?: string } = {}):
     resumen: {
       pedidos: vigentes.length, omitidos: pedidos.length - vigentes.length,
       conTracking: vigentes.filter(p => p.tracking).length, sinTracking: vigentes.filter(p => !p.tracking).length,
+      envios: vigentes.filter(p => p.creaEnvio).length,
       costoUsd, pagadoUsd, saldoUsd: redondear(costoUsd - pagadoUsd),
       comisionesUsd: redondear(pagos.reduce((t, g) => t + g.comisionUsd, 0)), pagosARevisar: pagos.filter(g => g.estado === "revisar").length,
     },

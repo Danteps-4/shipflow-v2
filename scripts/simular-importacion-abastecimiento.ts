@@ -43,7 +43,7 @@ async function main() {
   w(`## Resumen`);
   w();
   w(`| | |`); w(`|---|---|`);
-  w(`| Pedidos a crear | **${r.pedidos}** (${r.conTracking} con tracking → también envío, ${r.sinTracking} sin tracking → "con Jean") |`);
+  w(`| Pedidos a crear | **${r.pedidos}** (${r.envios} también como envío: ${r.conTracking} con tracking${r.envios > r.conTracking ? ` + ${r.envios - r.conTracking} sin tracking pero con impuestos ya pagados` : ""}; el resto queda "con Jean") |`);
   w(`| Pedidos omitidos | ${r.omitidos} |`);
   w(`| Costo total que cobra Jean (DAP) | ${usd(r.costoUsd)} |`);
   w(`| Pagado a Jean (sin comisión) | ${usd(r.pagadoUsd)} |`);
