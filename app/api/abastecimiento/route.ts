@@ -5,7 +5,7 @@ import { requireModule } from "@/lib/permissions";
 import { conTransaccion, inventarioV2Activo, asegurarEsquemaInventario } from "@/lib/inventarioTx";
 import {
   migrarAbastecimiento, leerAbastecimiento, crearPedido, editarPedido, borrarPedido, crearEnvio, editarEnvio, borrarEnvio,
-  recibirLinea, cerrarEnvioConFaltantes, marcarRecibidoSinStock,
+  recibirLinea, cerrarEnvioConFaltantes, marcarRecibidoSinStock, editarCostosEnvio, crearPago, editarPago, borrarPago,
   ESTADOS_ENVIO, EstadoEnvio, LineaPedidoInput, LineaEnvioInput,
 } from "@/lib/abastecimiento";
 
@@ -47,6 +47,8 @@ export async function GET(req: NextRequest) {
 type Body = {
   accion?: string; id?: number; fecha?: string; proveedor?: string; nota?: string; cancelado?: boolean; lineas?: unknown[];
   tracking?: string | null; transportista?: string; estado?: string; fechaSalida?: string | null; eta?: string | null;
+  costoUsd?: number | string | null; declaradoUsd?: number | string | null; impuestosArs?: number | string | null;
+  montoUsd?: number; comisionUsd?: number; tipoCambio?: number | string | null; asignaciones?: unknown[];
 };
 
 const lineasPedido = (x: unknown[] | undefined): LineaPedidoInput[] | undefined =>
@@ -56,6 +58,10 @@ const lineasPedido = (x: unknown[] | undefined): LineaPedidoInput[] | undefined 
   }; });
 const lineasEnvio = (x: unknown[] | undefined): LineaEnvioInput[] | undefined =>
   x?.map(l => { const o = l as Record<string, unknown>; return { pedidoLineaId: Number(o.pedidoLineaId), cantidad: Number(o.cantidad) }; });
+
+// undefined = no tocar; null/"" = borrar el valor; número = guardarlo.
+const opcional = (v: unknown): number | null | undefined => v === undefined ? undefined : v === null || v === "" ? null : Number(v);
+const asignaciones = (x: unknown[] | undefined) => (x ?? []).map(a => { const o = a as Record<string, unknown>; return { pedidoId: Number(o.pedidoId), montoUsd: Number(o.montoUsd) }; });
 
 const recepcionLineas = (x: unknown[] | undefined) =>
   x?.map(l => { const o = l as Record<string, unknown>; return {
@@ -77,9 +83,9 @@ export async function POST(req: NextRequest) {
     const id = await conTransaccion(async db => {
       switch (b.accion) {
         case "crear_pedido":
-          return crearPedido(db, { storeId, fecha: String(b.fecha ?? ""), proveedor: b.proveedor, nota: b.nota, lineas: lineasPedido(b.lineas) ?? [], usuario });
+          return crearPedido(db, { storeId, fecha: String(b.fecha ?? ""), proveedor: b.proveedor, nota: b.nota, costoUsd: opcional(b.costoUsd), lineas: lineasPedido(b.lineas) ?? [], usuario });
         case "editar_pedido":
-          await editarPedido(db, { storeId, id: Number(b.id), fecha: b.fecha, proveedor: b.proveedor, nota: b.nota, cancelado: b.cancelado, lineas: lineasPedido(b.lineas) });
+          await editarPedido(db, { storeId, id: Number(b.id), fecha: b.fecha, proveedor: b.proveedor, nota: b.nota, cancelado: b.cancelado, costoUsd: opcional(b.costoUsd), lineas: lineasPedido(b.lineas) });
           return Number(b.id);
         case "borrar_pedido":
           await borrarPedido(db, storeId, Number(b.id)); return Number(b.id);
@@ -99,6 +105,15 @@ export async function POST(req: NextRequest) {
           }
           return cerrado ? -1 : 0; // -1: con esta recepción el envío quedó completo
         }
+        case "editar_costos_envio":
+          await editarCostosEnvio(db, { storeId, id: Number(b.id), declaradoUsd: opcional(b.declaradoUsd), impuestosArs: opcional(b.impuestosArs) }); return Number(b.id);
+        case "crear_pago":
+          return crearPago(db, { storeId, fecha: String(b.fecha ?? ""), montoUsd: Number(b.montoUsd), comisionUsd: Number(b.comisionUsd ?? 0), tipoCambio: opcional(b.tipoCambio), nota: b.nota, asignaciones: asignaciones(b.asignaciones), usuario });
+        case "editar_pago":
+          await editarPago(db, { storeId, id: Number(b.id), fecha: String(b.fecha ?? ""), montoUsd: Number(b.montoUsd), comisionUsd: Number(b.comisionUsd ?? 0), tipoCambio: opcional(b.tipoCambio), nota: b.nota, asignaciones: asignaciones(b.asignaciones) });
+          return Number(b.id);
+        case "borrar_pago":
+          await borrarPago(db, storeId, Number(b.id)); return Number(b.id);
         case "cerrar_envio":
           await cerrarEnvioConFaltantes(db, { storeId, id: Number(b.id) }); return Number(b.id);
         case "marcar_recibido_sin_stock":

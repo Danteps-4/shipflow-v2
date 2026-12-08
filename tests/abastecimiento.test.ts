@@ -6,6 +6,7 @@ import { migrarInventario, type Queryable } from "../lib/inventario";
 import {
   migrarAbastecimiento, crearPedido, editarPedido, borrarPedido, crearEnvio, editarEnvio, borrarEnvio, leerAbastecimiento,
   recibirLinea, cerrarEnvioConFaltantes, marcarRecibidoSinStock, encontrarEnvios,
+  editarCostosEnvio, crearPago, editarPago, borrarPago,
 } from "../lib/abastecimiento";
 
 const S = "TIENDA-TEST";
@@ -301,5 +302,127 @@ describe("Abastecimiento: búsqueda por código escaneado", () => {
     assert.deepEqual(encontrarEnvios(envios, "9555"), []);
     assert.deepEqual(encontrarEnvios(envios, "NOEXISTE12345"), []);
     assert.deepEqual(encontrarEnvios(envios, ""), []);
+  });
+});
+
+// ─── Costos, pagos y deuda ───────────────────────────────────────────────────
+
+const pedidoCon = (costoUsd: number | null, fecha = "2026-12-01") =>
+  crearPedido(db(), { storeId: S, fecha, costoUsd, lineas: [{ sku: "ABDOMEN", cantidad: 10 }], usuario: "QA" });
+const pagar = (montoUsd: number, asignaciones: { pedidoId: number; montoUsd: number }[], comisionUsd = 0, tipoCambio: number | null = null, fecha = "2026-12-02") =>
+  crearPago(db(), { storeId: S, fecha, montoUsd, comisionUsd, tipoCambio, asignaciones, usuario: "QA" });
+
+describe("Abastecimiento: costos, pagos y deuda", () => {
+  beforeEach(preparar);
+
+  it("el saldo de un pedido es su costo menos lo pagado, y la deuda suma los saldos", async () => {
+    const a = await pedidoCon(10787), b = await pedidoCon(6804);
+    await pagar(5393.5, [{ pedidoId: a, montoUsd: 5393.5 }]);
+    const r = await leer();
+    assert.equal(r.pedidos.find(p => p.id === a)!.saldoUsd, 5393.5);
+    assert.equal(r.pedidos.find(p => p.id === b)!.saldoUsd, 6804);
+    assert.deepEqual([r.deuda.costoUsd, r.deuda.pagadoUsd, r.deuda.saldoUsd], [17591, 5393.5, 12197.5]);
+  });
+
+  it("la comisión no abona deuda: de lo transferido solo cuenta lo que llega a Jean", async () => {
+    const a = await pedidoCon(10787);
+    // Transfiero 11.163,47 (incluye 376,47 de comisión) y cancelo los 10.787 completos
+    await pagar(11163.47, [{ pedidoId: a, montoUsd: 10787 }], 376.47, 1604);
+    const r = await leer();
+    assert.equal(r.deuda.saldoUsd, 0);
+    assert.equal(r.deuda.comisionesUsd, 376.47);
+    assert.equal(r.pagos[0].sinAsignarUsd, 0);
+    assert.equal(r.pagos[0].gastoArs, 17906205.88); // lo que salió realmente en pesos: 11.163,47 × 1.604
+    // pagar de menos la comisión deja plata "sin asignar", no la pierde
+    const c = await pedidoCon(1000);
+    await pagar(1000, [{ pedidoId: c, montoUsd: 900 }], 50);
+    assert.equal((await leer()).deuda.sinAsignarUsd, 50);
+  });
+
+  it("una transferencia puede cubrir varios pedidos", async () => {
+    const a = await pedidoCon(8522), b = await pedidoCon(13036), c = await pedidoCon(8522);
+    await pagar(15040, [{ pedidoId: a, montoUsd: 4261 }, { pedidoId: b, montoUsd: 6518 }, { pedidoId: c, montoUsd: 4261 }]);
+    const r = await leer();
+    assert.deepEqual(r.pedidos.map(p => p.saldoUsd).sort(), [4261, 4261, 6518]);
+    assert.equal(r.pagos.length, 1);
+    assert.equal(r.pagos[0].asignaciones.length, 3);
+  });
+
+  it("no deja repartir más de lo transferido ni pagar de más un pedido", async () => {
+    const a = await pedidoCon(100);
+    await assert.rejects(pagar(100, [{ pedidoId: a, montoUsd: 60 }, { pedidoId: a, montoUsd: 10 }]), /repetido/);
+    await assert.rejects(pagar(100, [{ pedidoId: a, montoUsd: 100 }], 5), /sin la comisión, es de USD 95/);
+    await pagar(60, [{ pedidoId: a, montoUsd: 60 }]);
+    await assert.rejects(pagar(50, [{ pedidoId: a, montoUsd: 50 }]), /ya hay USD 60.00 pagados/);
+    await pagar(40, [{ pedidoId: a, montoUsd: 40 }]);
+    assert.equal((await leer()).deuda.saldoUsd, 0);
+    await assert.rejects(pagar(0, []), /mayor a 0/);
+    await assert.rejects(pagar(10, [], 10), /comisión/);
+    await assert.rejects(crearPago(db(), { storeId: S, fecha: "ayer", montoUsd: 1, asignaciones: [], usuario: "QA" }), /fecha/);
+  });
+
+  it("un pedido sin costo cargado no entra en la deuda (se avisa) y su adelanto se ve aparte", async () => {
+    const a = await pedidoCon(null), b = await pedidoCon(500);
+    await pagar(200, [{ pedidoId: a, montoUsd: 200 }]); // anticipo antes de conocer el costo
+    const r = await leer();
+    assert.equal(r.pedidos.find(p => p.id === a)!.saldoUsd, null);
+    assert.equal(r.deuda.pedidosSinCosto, 1);
+    assert.equal(r.deuda.saldoUsd, 500);
+    assert.equal(r.deuda.pagadoSinCostoUsd, 200);
+    await editarPedido(db(), { storeId: S, id: a, costoUsd: 800 });
+    const r2 = await leer();
+    assert.equal(r2.pedidos.find(p => p.id === a)!.saldoUsd, 600);
+    assert.equal(r2.deuda.pedidosSinCosto, 0);
+    assert.equal(r2.deuda.pagadoSinCostoUsd, 0);
+    await assert.rejects(editarPedido(db(), { storeId: S, id: a, costoUsd: 100 }), /Ya se pagaron USD 200.00/);
+  });
+
+  it("un pedido cancelado sale de la deuda pero lo ya pagado no se pierde de vista; no se le puede abonar más", async () => {
+    const a = await pedidoCon(1000);
+    await pagar(300, [{ pedidoId: a, montoUsd: 300 }]);
+    await editarPedido(db(), { storeId: S, id: a, cancelado: true });
+    const r = await leer();
+    assert.equal(r.deuda.saldoUsd, 0);
+    assert.equal(r.deuda.pagadoSinCostoUsd, 300);
+    await assert.rejects(pagar(10, [{ pedidoId: a, montoUsd: 10 }]), /cancelado/);
+  });
+
+  it("editar un pago recalcula y respeta lo pagado por otros pagos; borrarlo devuelve la deuda", async () => {
+    const a = await pedidoCon(100);
+    const p1 = await pagar(40, [{ pedidoId: a, montoUsd: 40 }]);
+    const p2 = await pagar(50, [{ pedidoId: a, montoUsd: 50 }]);
+    await assert.rejects(editarPago(db(), { storeId: S, id: p1, fecha: "2026-12-02", montoUsd: 70, asignaciones: [{ pedidoId: a, montoUsd: 70 }] }), /ya hay USD 50.00 pagados/);
+    await editarPago(db(), { storeId: S, id: p1, fecha: "2026-12-02", montoUsd: 50, comisionUsd: 5, tipoCambio: 1600, asignaciones: [{ pedidoId: a, montoUsd: 45 }] });
+    const r = await leer();
+    assert.equal(r.pedidos[0].saldoUsd, 5);
+    assert.equal(r.pagos.find(g => g.id === p1)!.gastoArs, 80000);
+    await borrarPago(db(), S, p2);
+    assert.equal((await leer()).pedidos[0].saldoUsd, 55);
+  });
+
+  it("valor declarado e impuestos de un envío se cargan aunque ya esté recibido, y suman al gasto en pesos", async () => {
+    const a = await pedidoCon(1000);
+    const lin = (await leer()).pedidos[0].lineas[0].id;
+    const e = await crearEnvio(db(), { storeId: S, tracking: "T-COSTOS", lineas: [{ pedidoLineaId: lin, cantidad: 10 }], usuario: "QA" });
+    await pagar(1035, [{ pedidoId: a, montoUsd: 1000 }], 35, 1600);
+    await recibirLinea(db(), { storeId: S, envioLineaId: (await leer()).envios[0].lineas[0].id, recibidas: 10, danadas: 0, operacionId: "op-costos", usuario: "QA" });
+    assert.equal((await leer()).envios[0].estado, "recibido");
+    await editarCostosEnvio(db(), { storeId: S, id: e, declaradoUsd: 2361.6, impuestosArs: 3120109 });
+    const r = await leer();
+    assert.deepEqual([r.envios[0].declaradoUsd, r.envios[0].impuestosArs], [2361.6, 3120109]);
+    assert.equal(r.deuda.gastoPagosArs, 1656000);
+    assert.equal(r.deuda.gastoTotalArs, 4776109); // pagué × TC + impuestos, como en la planilla
+    await editarCostosEnvio(db(), { storeId: S, id: e, impuestosArs: null }); // limpiar un valor deja el otro intacto
+    assert.deepEqual([(await leer()).envios[0].declaradoUsd, (await leer()).envios[0].impuestosArs], [2361.6, null]);
+    await assert.rejects(editarCostosEnvio(db(), { storeId: S, id: e, impuestosArs: -1 }), /no es válido/);
+  });
+
+  it("los pagos y pedidos de otra tienda no se mezclan", async () => {
+    const a = await pedidoCon(100);
+    await assert.rejects(crearPago(db(), { storeId: "OTRA", fecha: "2026-12-02", montoUsd: 10, asignaciones: [{ pedidoId: a, montoUsd: 10 }], usuario: "QA" }), /no existe/);
+    await assert.rejects(borrarPago(db(), "OTRA", 1), /no existe/);
+    const p = await pagar(10, [{ pedidoId: a, montoUsd: 10 }]);
+    assert.equal((await leerAbastecimiento(db(), "OTRA")).pagos.length, 0);
+    await assert.rejects(borrarPago(db(), "OTRA", p), /no existe/);
   });
 });

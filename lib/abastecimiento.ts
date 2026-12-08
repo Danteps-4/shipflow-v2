@@ -68,6 +68,32 @@ export async function migrarAbastecimiento(db: Queryable): Promise<void> {
        created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
      )`,
     `CREATE INDEX IF NOT EXISTS abs_recepciones_envio ON abs_recepciones (envio_id)`,
+    // Costos: lo que Jean cobra (DAP) va en el pedido porque se conoce desde que se pide; el valor declarado y los
+    // impuestos (ARS) son de la aduana y van en el envío.
+    `ALTER TABLE abs_pedidos ADD COLUMN IF NOT EXISTS costo_usd NUMERIC(14,2)`,
+    `ALTER TABLE abs_envios ADD COLUMN IF NOT EXISTS declarado_usd NUMERIC(14,2)`,
+    `ALTER TABLE abs_envios ADD COLUMN IF NOT EXISTS impuestos_ars NUMERIC(16,2)`,
+    // Una transferencia a Jean: monto_usd es lo que salió de la cuenta (incluye la comisión, que varía por transferencia).
+    `CREATE TABLE IF NOT EXISTS abs_pagos (
+       id           SERIAL PRIMARY KEY,
+       store_id     TEXT NOT NULL,
+       fecha        DATE NOT NULL,
+       monto_usd    NUMERIC(14,2) NOT NULL CHECK (monto_usd > 0),
+       comision_usd NUMERIC(14,2) NOT NULL DEFAULT 0 CHECK (comision_usd >= 0),
+       tipo_cambio  NUMERIC(14,4),
+       nota         TEXT NOT NULL DEFAULT '',
+       creado_por   TEXT NOT NULL DEFAULT '',
+       created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
+     )`,
+    `CREATE INDEX IF NOT EXISTS abs_pagos_store ON abs_pagos (store_id, fecha DESC)`,
+    // Cuánto de esa transferencia (sin comisión) se abona a cada pedido.
+    `CREATE TABLE IF NOT EXISTS abs_pago_pedidos (
+       id         SERIAL PRIMARY KEY,
+       pago_id    INTEGER NOT NULL REFERENCES abs_pagos(id) ON DELETE CASCADE,
+       pedido_id  INTEGER NOT NULL REFERENCES abs_pedidos(id) ON DELETE CASCADE,
+       monto_usd  NUMERIC(14,2) NOT NULL CHECK (monto_usd > 0),
+       UNIQUE (pago_id, pedido_id)
+     )`,
   ];
   for (const sentencia of ddl) await db.query(sentencia);
 }
@@ -77,6 +103,7 @@ export async function migrarAbastecimiento(db: Queryable): Promise<void> {
 export type EstadoEnvio = "preparando" | "en_transito" | "recibido";
 export const ESTADOS_ENVIO: EstadoEnvio[] = ["preparando", "en_transito", "recibido"];
 
+export interface AsignacionInput { pedidoId: number; montoUsd: number }
 export interface LineaPedidoInput { id?: number; sku: string; nombre?: string; cantidad: number; precioUsd?: number | null }
 export interface LineaEnvioInput { pedidoLineaId: number; cantidad: number }
 
@@ -88,6 +115,7 @@ export type EstadoPedido = "cancelado" | "con_jean" | "envio_parcial" | "en_cami
 export interface Pedido {
   id: number; fecha: string; proveedor: string; nota: string; cancelado: boolean; creadoPor: string;
   lineas: LineaPedido[]; unidades: number; totalUsd: number; estado: EstadoPedido;
+  costoUsd: number | null; pagadoUsd: number; saldoUsd: number | null; // saldo = null si todavía no se cargó el costo
 }
 export interface LineaEnvio {
   id: number; pedidoLineaId: number; pedidoId: number; sku: string; nombre: string;
@@ -97,6 +125,16 @@ export interface Envio {
   id: number; tracking: string | null; transportista: string; estado: EstadoEnvio;
   fechaSalida: string | null; eta: string | null; fechaLlegada: string | null; nota: string; creadoPor: string;
   lineas: LineaEnvio[]; unidades: number; diasAtraso: number;
+  declaradoUsd: number | null; impuestosArs: number | null;
+}
+export interface Pago {
+  id: number; fecha: string; montoUsd: number; comisionUsd: number; tipoCambio: number | null; nota: string; creadoPor: string;
+  asignaciones: AsignacionInput[]; sinAsignarUsd: number; // lo abonado a Jean que todavía no se imputó a ningún pedido
+  gastoArs: number | null; // monto_usd × tipo de cambio
+}
+export interface Deuda {
+  costoUsd: number; pagadoUsd: number; saldoUsd: number; comisionesUsd: number; sinAsignarUsd: number; pagadoSinCostoUsd: number;
+  pedidosSinCosto: number; gastoPagosArs: number; impuestosArs: number; gastoTotalArs: number;
 }
 export interface FilaProducto {
   sku: string; nombre: string; enCamino: number; conJean: number; proximaLlegada: string | null; atrasado: boolean;
@@ -106,13 +144,14 @@ export interface Recepcion {
   sumaStock: boolean; usuario: string; fecha: string;
 }
 export interface Abastecimiento {
-  pedidos: Pedido[]; envios: Envio[]; porProducto: FilaProducto[]; recepciones: Recepcion[];
+  pedidos: Pedido[]; envios: Envio[]; porProducto: FilaProducto[]; recepciones: Recepcion[]; pagos: Pago[]; deuda: Deuda;
   totales: { enviosEnCamino: number; unidadesEnCamino: number; unidadesConJean: number; enviosAtrasados: number };
 }
 
 // ─── Lectura ─────────────────────────────────────────────────────────────────
 
 const n = (v: unknown) => Number(v ?? 0);
+const redondear = (x: number) => Math.round(x * 100) / 100; // evita 0.1 + 0.2 en las sumas de plata
 const fecha = (v: unknown): string | null => (v ? String(v).slice(0, 10) : null);
 
 export function diasEntre(desde: string, hasta: string): number {
@@ -122,12 +161,12 @@ export function diasEntre(desde: string, hasta: string): number {
 // Todo el estado de abastecimiento de la tienda, con los cálculos ya hechos.
 export async function leerAbastecimiento(db: Queryable, storeId: string, hoy = new Date().toISOString().slice(0, 10)): Promise<Abastecimiento> {
   const peds = (await db.query(
-    `SELECT id, fecha::text AS fecha, proveedor, nota, cancelado, creado_por FROM abs_pedidos WHERE store_id = $1 ORDER BY fecha DESC, id DESC`, [storeId])).rows;
+    `SELECT id, fecha::text AS fecha, proveedor, nota, cancelado, creado_por, costo_usd FROM abs_pedidos WHERE store_id = $1 ORDER BY fecha DESC, id DESC`, [storeId])).rows;
   const lins = (await db.query(
     `SELECT l.id, l.pedido_id, l.sku, l.nombre, l.cantidad, l.precio_usd
        FROM abs_pedido_lineas l JOIN abs_pedidos p ON p.id = l.pedido_id WHERE p.store_id = $1 ORDER BY l.id`, [storeId])).rows;
   const envs = (await db.query(
-    `SELECT id, tracking, transportista, estado, fecha_salida::text AS fecha_salida, eta::text AS eta, fecha_llegada::text AS fecha_llegada, nota, creado_por
+    `SELECT id, tracking, transportista, estado, fecha_salida::text AS fecha_salida, eta::text AS eta, fecha_llegada::text AS fecha_llegada, nota, creado_por, declarado_usd, impuestos_ars
        FROM abs_envios WHERE store_id = $1 ORDER BY (estado = 'recibido'), COALESCE(eta, fecha_salida, created_at::date) , id DESC`, [storeId])).rows;
   const elins = (await db.query(
     `SELECT el.id, el.envio_id, el.pedido_linea_id, el.cantidad, el.recibida, el.danada, pl.pedido_id, pl.sku, pl.nombre, e.estado AS envio_estado
@@ -140,6 +179,13 @@ export async function leerAbastecimiento(db: Queryable, storeId: string, hoy = n
     `SELECT r.id, r.envio_id, e.tracking, r.sku, r.recibida, r.danada, r.suma_stock, r.usuario, to_char(r.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS fecha
        FROM abs_recepciones r JOIN abs_envios e ON e.id = r.envio_id
       WHERE r.store_id = $1 ORDER BY r.id DESC LIMIT 40`, [storeId])).rows;
+
+  const pagosRows = (await db.query(
+    `SELECT id, fecha::text AS fecha, monto_usd, comision_usd, tipo_cambio, nota, creado_por FROM abs_pagos WHERE store_id = $1 ORDER BY fecha DESC, id DESC`, [storeId])).rows;
+  const asigRows = (await db.query(
+    `SELECT pp.pago_id, pp.pedido_id, pp.monto_usd FROM abs_pago_pedidos pp JOIN abs_pagos g ON g.id = pp.pago_id WHERE g.store_id = $1 ORDER BY pp.id`, [storeId])).rows;
+  const pagadoPorPedido = new Map<number, number>();
+  for (const a of asigRows) pagadoPorPedido.set(n(a.pedido_id), redondear((pagadoPorPedido.get(n(a.pedido_id)) ?? 0) + n(a.monto_usd)));
 
   const enviadaPorLinea = new Map<number, number>();
   const recibidaPorLinea = new Map<number, number>();
@@ -167,10 +213,13 @@ export async function leerAbastecimiento(db: Queryable, storeId: string, hoy = n
       l.recibida >= l.cantidad || (l.enviada > 0 && l.sinEnviar === 0 && !abiertaPorLinea.has(l.id)));
     const estado: EstadoPedido = p.cancelado ? "cancelado" : todoRecibido ? "recibido"
       : enviadas === 0 ? "con_jean" : lineas.some(l => l.sinEnviar > 0) ? "envio_parcial" : "en_camino";
+    const costoUsd = p.costo_usd === null || p.costo_usd === undefined ? null : n(p.costo_usd);
+    const pagadoUsd = pagadoPorPedido.get(n(p.id)) ?? 0;
     return {
       id: n(p.id), fecha: fecha(p.fecha)!, proveedor: p.proveedor as string, nota: p.nota as string, cancelado: !!p.cancelado,
       creadoPor: p.creado_por as string, lineas, unidades, estado,
       totalUsd: lineas.reduce((t, l) => t + l.cantidad * (l.precioUsd ?? 0), 0),
+      costoUsd, pagadoUsd, saldoUsd: costoUsd === null ? null : redondear(costoUsd - pagadoUsd),
     };
   });
 
@@ -186,6 +235,8 @@ export async function leerAbastecimiento(db: Queryable, storeId: string, hoy = n
       fechaSalida: fecha(e.fecha_salida), eta, fechaLlegada: fecha(e.fecha_llegada), nota: e.nota as string, creadoPor: e.creado_por as string,
       lineas, unidades: lineas.reduce((t, l) => t + l.cantidad, 0),
       diasAtraso: abierto && eta && eta < hoy ? diasEntre(eta, hoy) : 0,
+      declaradoUsd: e.declarado_usd === null || e.declarado_usd === undefined ? null : n(e.declarado_usd),
+      impuestosArs: e.impuestos_ars === null || e.impuestos_ars === undefined ? null : n(e.impuestos_ars),
     };
   });
 
@@ -206,9 +257,36 @@ export async function leerAbastecimiento(db: Queryable, storeId: string, hoy = n
   }
   for (const p of pedidos.filter(x => !x.cancelado)) for (const l of p.lineas) if (l.sinEnviar > 0) fila(l.sku, l.nombre).conJean += l.sinEnviar;
 
+  const pagos: Pago[] = pagosRows.map(g => {
+    const asignaciones = asigRows.filter(a => n(a.pago_id) === n(g.id)).map(a => ({ pedidoId: n(a.pedido_id), montoUsd: n(a.monto_usd) }));
+    const aplicado = redondear(n(g.monto_usd) - n(g.comision_usd));
+    const tc = g.tipo_cambio === null || g.tipo_cambio === undefined ? null : n(g.tipo_cambio);
+    return {
+      id: n(g.id), fecha: fecha(g.fecha)!, montoUsd: n(g.monto_usd), comisionUsd: n(g.comision_usd), tipoCambio: tc, nota: g.nota as string,
+      creadoPor: g.creado_por as string, asignaciones,
+      sinAsignarUsd: redondear(aplicado - asignaciones.reduce((t, a) => t + a.montoUsd, 0)),
+      gastoArs: tc === null ? null : redondear(n(g.monto_usd) * tc),
+    };
+  });
+  const vigentes = pedidos.filter(p => !p.cancelado);
+  const conCosto = vigentes.filter(p => p.costoUsd !== null);
+  const impuestosArs = redondear(envios.reduce((t, e) => t + (e.impuestosArs ?? 0), 0));
+  const gastoPagosArs = redondear(pagos.reduce((t, g) => t + (g.gastoArs ?? 0), 0));
+  const deuda: Deuda = {
+    costoUsd: redondear(conCosto.reduce((t, p) => t + p.costoUsd!, 0)),
+    pagadoUsd: redondear(conCosto.reduce((t, p) => t + p.pagadoUsd, 0)),
+    saldoUsd: redondear(conCosto.reduce((t, p) => t + p.saldoUsd!, 0)),
+    comisionesUsd: redondear(pagos.reduce((t, g) => t + g.comisionUsd, 0)),
+    sinAsignarUsd: redondear(pagos.reduce((t, g) => t + g.sinAsignarUsd, 0)),
+    // Imputado a pedidos cancelados o a los que todavía no se les cargó el costo: no entra en el saldo, pero es plata ya pagada.
+    pagadoSinCostoUsd: redondear(pedidos.filter(p => p.cancelado || p.costoUsd === null).reduce((t, p) => t + p.pagadoUsd, 0)),
+    pedidosSinCosto: vigentes.length - conCosto.length,
+    gastoPagosArs, impuestosArs, gastoTotalArs: redondear(gastoPagosArs + impuestosArs),
+  };
+
   const abiertos = envios.filter(e => e.estado !== "recibido");
   return {
-    pedidos, envios,
+    pedidos, envios, pagos, deuda,
     porProducto: [...porSku.values()].sort((a, b) => a.sku.localeCompare(b.sku)),
     recepciones: recs.map(r => ({
       id: n(r.id), envioId: n(r.envio_id), tracking: (r.tracking as string | null) ?? null, sku: r.sku as string,
@@ -239,19 +317,25 @@ function validarLineasPedido(lineas: LineaPedidoInput[]) {
   }
 }
 
+function validarMonto(valor: number | null | undefined, que: string) {
+  if (valor == null) return;
+  if (!Number.isFinite(valor) || valor < 0) throw new Error(`${que} no es válido`);
+}
+
 function validarFecha(valor: string | null | undefined, que: string, obligatoria = false) {
   if (!valor) { if (obligatoria) throw new Error(`Falta ${que}`); return; }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(valor) || Number.isNaN(Date.parse(valor))) throw new Error(`${que} no es una fecha válida`);
 }
 
 export async function crearPedido(db: Queryable, p: {
-  storeId: string; fecha: string; proveedor?: string; nota?: string; lineas: LineaPedidoInput[]; usuario: string;
+  storeId: string; fecha: string; proveedor?: string; nota?: string; costoUsd?: number | null; lineas: LineaPedidoInput[]; usuario: string;
 }): Promise<number> {
   validarFecha(p.fecha, "la fecha del pedido", true);
   validarLineasPedido(p.lineas);
+  validarMonto(p.costoUsd, "El costo del pedido");
   const r = await db.query(
-    `INSERT INTO abs_pedidos (store_id, fecha, proveedor, nota, creado_por) VALUES ($1,$2,$3,$4,$5) RETURNING id`,
-    [p.storeId, p.fecha, (p.proveedor ?? "").trim() || "Jean", p.nota ?? "", p.usuario]);
+    `INSERT INTO abs_pedidos (store_id, fecha, proveedor, nota, costo_usd, creado_por) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`,
+    [p.storeId, p.fecha, (p.proveedor ?? "").trim() || "Jean", p.nota ?? "", p.costoUsd ?? null, p.usuario]);
   const id = n(r.rows[0].id);
   for (const l of p.lineas) {
     await db.query(`INSERT INTO abs_pedido_lineas (pedido_id, sku, nombre, cantidad, precio_usd) VALUES ($1,$2,$3,$4,$5)`,
@@ -268,10 +352,16 @@ async function pedidoDeTienda(db: Queryable, storeId: string, id: number) {
 // Edita datos del pedido y sus líneas. Una línea con unidades ya asignadas a un envío no se puede borrar
 // ni bajar por debajo de lo asignado; hay que corregir primero el envío.
 export async function editarPedido(db: Queryable, p: {
-  storeId: string; id: number; fecha?: string; proveedor?: string; nota?: string; cancelado?: boolean; lineas?: LineaPedidoInput[];
+  storeId: string; id: number; fecha?: string; proveedor?: string; nota?: string; cancelado?: boolean; costoUsd?: number | null; lineas?: LineaPedidoInput[];
 }): Promise<void> {
   await pedidoDeTienda(db, p.storeId, p.id);
   if (p.fecha !== undefined) validarFecha(p.fecha, "la fecha del pedido", true);
+  validarMonto(p.costoUsd, "El costo del pedido");
+  if (p.costoUsd != null) {
+    const pagado = n((await db.query(`SELECT COALESCE(SUM(monto_usd),0) AS t FROM abs_pago_pedidos WHERE pedido_id = $1`, [p.id])).rows[0].t);
+    if (p.costoUsd + 0.005 < pagado) throw new Error(`Ya se pagaron USD ${pagado.toFixed(2)} de este pedido: el costo no puede ser menor`);
+  }
+  if (p.costoUsd !== undefined) await db.query(`UPDATE abs_pedidos SET costo_usd = $2 WHERE id = $1`, [p.id, p.costoUsd]);
   await db.query(
     `UPDATE abs_pedidos SET fecha = COALESCE($2, fecha), proveedor = COALESCE($3, proveedor), nota = COALESCE($4, nota), cancelado = COALESCE($5, cancelado) WHERE id = $1`,
     [p.id, p.fecha ?? null, p.proveedor?.trim() || null, p.nota ?? null, p.cancelado ?? null]);
@@ -485,4 +575,84 @@ export async function marcarRecibidoSinStock(db: Queryable, p: { storeId: string
     `UPDATE abs_envios SET estado = 'recibido', fecha_llegada = ${hoyAr},
             nota = CASE WHEN nota = '' THEN $2 ELSE nota || E'\\n' || $2 END WHERE id = $1`,
     [p.id, `Marcado como recibido sin sumar al stock (ya estaba contado) por ${p.usuario}`]);
+}
+
+// ─── Costos y pagos ──────────────────────────────────────────────────────────
+
+// Valor declarado y impuestos de aduana de un envío. Se pueden cargar o corregir aunque el envío ya esté recibido,
+// porque los impuestos suelen llegar después.
+export async function editarCostosEnvio(db: Queryable, p: {
+  storeId: string; id: number; declaradoUsd?: number | null; impuestosArs?: number | null;
+}): Promise<void> {
+  const e = await db.query(`SELECT id FROM abs_envios WHERE id = $1 AND store_id = $2 FOR UPDATE`, [p.id, p.storeId]);
+  if (!e.rows.length) throw new Error("El envío no existe");
+  validarMonto(p.declaradoUsd, "El valor declarado"); validarMonto(p.impuestosArs, "Los impuestos");
+  await db.query(
+    `UPDATE abs_envios SET declarado_usd = CASE WHEN $2::boolean THEN $3::numeric ELSE declarado_usd END,
+            impuestos_ars = CASE WHEN $4::boolean THEN $5::numeric ELSE impuestos_ars END WHERE id = $1`,
+    [p.id, p.declaradoUsd !== undefined, p.declaradoUsd ?? null, p.impuestosArs !== undefined, p.impuestosArs ?? null]);
+}
+
+export interface PagoInput {
+  fecha: string; montoUsd: number; comisionUsd?: number; tipoCambio?: number | null; nota?: string; asignaciones: AsignacionInput[];
+}
+
+async function validarPago(db: Queryable, storeId: string, p: PagoInput, excluirPago: number | null) {
+  validarFecha(p.fecha, "la fecha del pago", true);
+  const comision = p.comisionUsd ?? 0;
+  if (!Number.isFinite(p.montoUsd) || p.montoUsd <= 0) throw new Error("El monto transferido tiene que ser mayor a 0");
+  if (!Number.isFinite(comision) || comision < 0 || comision >= p.montoUsd) throw new Error("La comisión no es válida (tiene que ser menor al monto transferido)");
+  if (p.tipoCambio != null && (!Number.isFinite(p.tipoCambio) || p.tipoCambio <= 0)) throw new Error("El tipo de cambio no es válido");
+  const ids = p.asignaciones.map(a => a.pedidoId);
+  if (new Set(ids).size !== ids.length) throw new Error("Hay un pedido repetido en el reparto del pago");
+  let total = 0;
+  for (const a of p.asignaciones) {
+    if (!Number.isFinite(a.montoUsd) || a.montoUsd <= 0) throw new Error("Cada importe repartido tiene que ser mayor a 0");
+    total += a.montoUsd;
+  }
+  if (total > p.montoUsd - comision + 0.005) {
+    throw new Error(`Repartiste USD ${total.toFixed(2)} pero la transferencia, sin la comisión, es de USD ${(p.montoUsd - comision).toFixed(2)}`);
+  }
+  if (!ids.length) return;
+  const peds = new Map((await db.query(
+    `SELECT p.id, p.cancelado, p.costo_usd,
+            COALESCE((SELECT SUM(pp.monto_usd) FROM abs_pago_pedidos pp WHERE pp.pedido_id = p.id AND ($3::int IS NULL OR pp.pago_id <> $3)),0) AS pagado
+       FROM abs_pedidos p WHERE p.store_id = $1 AND p.id = ANY($2)`, [storeId, ids, excluirPago])).rows.map(r => [n(r.id), r]));
+  for (const a of p.asignaciones) {
+    const ped = peds.get(a.pedidoId);
+    if (!ped) throw new Error(`El pedido #${a.pedidoId} no existe`);
+    if (ped.cancelado) throw new Error(`El pedido #${a.pedidoId} está cancelado`);
+    if (ped.costo_usd !== null && n(ped.pagado) + a.montoUsd > n(ped.costo_usd) + 0.005) {
+      throw new Error(`Pedido #${a.pedidoId}: el costo es USD ${n(ped.costo_usd).toFixed(2)} y ya hay USD ${n(ped.pagado).toFixed(2)} pagados; no podés abonar USD ${a.montoUsd.toFixed(2)} más`);
+    }
+  }
+}
+
+async function guardarAsignaciones(db: Queryable, pagoId: number, asignaciones: AsignacionInput[]) {
+  await db.query(`DELETE FROM abs_pago_pedidos WHERE pago_id = $1`, [pagoId]);
+  for (const a of asignaciones) await db.query(`INSERT INTO abs_pago_pedidos (pago_id, pedido_id, monto_usd) VALUES ($1,$2,$3)`, [pagoId, a.pedidoId, a.montoUsd]);
+}
+
+export async function crearPago(db: Queryable, p: PagoInput & { storeId: string; usuario: string }): Promise<number> {
+  await validarPago(db, p.storeId, p, null);
+  const r = await db.query(
+    `INSERT INTO abs_pagos (store_id, fecha, monto_usd, comision_usd, tipo_cambio, nota, creado_por) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
+    [p.storeId, p.fecha, p.montoUsd, p.comisionUsd ?? 0, p.tipoCambio ?? null, p.nota ?? "", p.usuario]);
+  const id = n(r.rows[0].id);
+  await guardarAsignaciones(db, id, p.asignaciones);
+  return id;
+}
+
+export async function editarPago(db: Queryable, p: PagoInput & { storeId: string; id: number }): Promise<void> {
+  const g = await db.query(`SELECT id FROM abs_pagos WHERE id = $1 AND store_id = $2 FOR UPDATE`, [p.id, p.storeId]);
+  if (!g.rows.length) throw new Error("El pago no existe");
+  await validarPago(db, p.storeId, p, p.id);
+  await db.query(`UPDATE abs_pagos SET fecha = $2, monto_usd = $3, comision_usd = $4, tipo_cambio = $5, nota = $6 WHERE id = $1`,
+    [p.id, p.fecha, p.montoUsd, p.comisionUsd ?? 0, p.tipoCambio ?? null, p.nota ?? ""]);
+  await guardarAsignaciones(db, p.id, p.asignaciones);
+}
+
+export async function borrarPago(db: Queryable, storeId: string, id: number): Promise<void> {
+  const r = await db.query(`DELETE FROM abs_pagos WHERE id = $1 AND store_id = $2 RETURNING id`, [id, storeId]);
+  if (!r.rows.length) throw new Error("El pago no existe");
 }
