@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { labelCategoria } from "@/lib/ticketCategorias";
 
 const READ_KEY = "tickets_read_ticket_ids";
-const POLL_MS = 15000;
+const POLL_MS = 30000;
 
 interface TicketNotif {
   id: number;
@@ -48,7 +48,7 @@ export default function TicketsNotificationBell() {
     async function poll() {
       if (cancelled) return;
       try {
-        const r = await fetch("/api/tickets");
+        const r = await fetch("/api/tickets?aviso=1");
         if (!r.ok) return;
         const { tickets: list } = (await r.json()) as { tickets?: TicketNotif[] };
         if (!Array.isArray(list)) return;

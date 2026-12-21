@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireModule } from "@/lib/permissions";
-import { initConciliacionTables, getTransferencias, getKpisHoy, getAutoConfirmEnabled } from "@/lib/conciliacionTransferenciasDb";
+import { initConciliacionTables, getTransferencias, getTransferenciasAviso, getKpisHoy, getAutoConfirmEnabled } from "@/lib/conciliacionTransferenciasDb";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -14,6 +14,8 @@ export async function GET(req: NextRequest) {
 
   const sp = req.nextUrl.searchParams;
   await initConciliacionTables();
+  // ?aviso=1: lo usan la campana y el avisador (se consultan todo el tiempo): solo las que necesitan atención.
+  if (sp.get("aviso") === "1") return NextResponse.json({ transferencias: await getTransferenciasAviso() });
   const [transferencias, kpis, autoConfirmEnabled] = await Promise.all([
     getTransferencias({
       estado: sp.get("estado") ?? undefined,

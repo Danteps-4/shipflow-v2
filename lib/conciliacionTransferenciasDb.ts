@@ -299,6 +299,19 @@ export async function getTransferencias(filtros: FiltrosTransferencias = {}): Pr
   return rows as TransferenciaBancaria[];
 }
 
+// Versión liviana para la campana/aviso (consultan cada pocos segundos): solo las que necesitan
+// atención y solo los campos que se muestran. getTransferencias() trae hasta 500 filas completas.
+export async function getTransferenciasAviso(): Promise<Pick<TransferenciaBancaria, "id" | "sender_name" | "amount_cents" | "estado" | "matched_order_number" | "created_at">[]> {
+  const sql = getDb();
+  const rows = await sql`
+    SELECT id, sender_name, amount_cents, estado, matched_order_number, created_at FROM transferencias_bancarias
+    WHERE estado IN ('REQUIRES_REVIEW', 'AUTO_MATCHED')
+    ORDER BY created_at DESC
+    LIMIT 20
+  `;
+  return rows as Pick<TransferenciaBancaria, "id" | "sender_name" | "amount_cents" | "estado" | "matched_order_number" | "created_at">[];
+}
+
 export async function getTransferenciaById(id: number): Promise<TransferenciaBancaria | null> {
   const sql = getDb();
   const rows = await sql`SELECT * FROM transferencias_bancarias WHERE id = ${id}` as TransferenciaBancaria[];

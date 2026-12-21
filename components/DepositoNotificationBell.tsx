@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 
 const READ_KEY = "deposito_read_etiqueta_ids";
-const POLL_MS = 15000;
+const POLL_MS = 30000;
 
 interface EtiquetaNotif {
   id: number;
@@ -48,7 +48,7 @@ export default function DepositoNotificationBell() {
     async function poll() {
       if (cancelled) return;
       try {
-        const r = await fetch("/api/deposito?estado=pendiente");
+        const r = await fetch("/api/deposito?aviso=1");
         if (!r.ok) return;
         const { etiquetas: list } = (await r.json()) as { etiquetas?: EtiquetaNotif[] };
         if (!Array.isArray(list)) return;

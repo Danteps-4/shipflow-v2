@@ -68,6 +68,18 @@ export async function getEtiquetasDeposito(
   return rows as EtiquetaDeposito[];
 }
 
+// Versión liviana para la campana/aviso, que consultan cada pocos segundos desde cualquier pantalla.
+export async function getEtiquetasDepositoAviso(): Promise<Pick<EtiquetaDeposito, "id" | "titulo" | "origen" | "created_at">[]> {
+  const sql = getDb();
+  const rows = await sql`
+    SELECT id, titulo, origen, created_at FROM etiquetas_deposito
+    WHERE estado = 'pendiente'
+    ORDER BY created_at DESC
+    LIMIT 20
+  `;
+  return rows as Pick<EtiquetaDeposito, "id" | "titulo" | "origen" | "created_at">[];
+}
+
 // ─── Escritura ───────────────────────────────────────────────────────────────
 
 export async function createEtiquetaDeposito(

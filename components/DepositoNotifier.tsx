@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 
 const SEEN_KEY = "deposito_last_seen_etiqueta_id";
-const POLL_MS = 15000;
+const POLL_MS = 30000;
 
 interface EtiquetaNotif {
   id: number;
@@ -32,7 +32,7 @@ export default function DepositoNotifier() {
     async function checkNew() {
       if (cancelled || !hasAccessRef.current) return;
       try {
-        const r = await fetch("/api/deposito?estado=pendiente");
+        const r = await fetch("/api/deposito?aviso=1");
         if (!r.ok) return;
         const { etiquetas } = (await r.json()) as { etiquetas?: EtiquetaNotif[] };
         if (!Array.isArray(etiquetas)) return;

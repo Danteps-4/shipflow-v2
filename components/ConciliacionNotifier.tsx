@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 
 const SEEN_KEY = "conciliacion_last_seen_id";
-const POLL_MS = 15000;
+const POLL_MS = 30000;
 
 interface TransferenciaNotif {
   id: number;
@@ -37,7 +37,7 @@ export default function ConciliacionNotifier() {
     async function checkNew() {
       if (cancelled || !hasAccessRef.current) return;
       try {
-        const r = await fetch("/api/finanzas/conciliacion");
+        const r = await fetch("/api/finanzas/conciliacion?aviso=1");
         if (!r.ok) return;
         const { transferencias } = (await r.json()) as { transferencias?: TransferenciaNotif[] };
         if (!Array.isArray(transferencias)) return;

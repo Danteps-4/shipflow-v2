@@ -417,6 +417,21 @@ export async function getTickets(storeId: string, filtros: TicketFiltros = {}): 
   return rows as Ticket[];
 }
 
+// Versión liviana para las campanas/avisos que consultan cada pocos segundos: solo
+// los campos que muestran, y los últimos pocos. getTickets() trae hasta 300 filas
+// completas (JSON de productos, descripciones...), y repetido cada 15 s por cada
+// pestaña abierta agotó la transferencia de red mensual de la base.
+export async function getTicketsAviso(storeId: string): Promise<Pick<Ticket, "id" | "numero_pedido" | "cliente_nombre" | "categoria" | "estado" | "created_at">[]> {
+  const sql = getDb();
+  const rows = await sql`
+    SELECT id, numero_pedido, cliente_nombre, categoria, estado, created_at FROM casos
+    WHERE store_id = ${storeId}
+    ORDER BY created_at DESC
+    LIMIT 20
+  `;
+  return rows as Pick<Ticket, "id" | "numero_pedido" | "cliente_nombre" | "categoria" | "estado" | "created_at">[];
+}
+
 export interface TicketCounts {
   totalAbiertos: number;
   pendientesSupervision: number;

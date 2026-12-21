@@ -3,7 +3,7 @@ import { requireModule } from "@/lib/permissions";
 import { readTokens } from "@/lib/tnTokens";
 import { getSessionUserId } from "@/lib/getSessionUser";
 import {
-  initDepositoTables, getEtiquetasDeposito, createEtiquetaDeposito,
+  initDepositoTables, getEtiquetasDeposito, getEtiquetasDepositoAviso, createEtiquetaDeposito,
   marcarEtiquetaImpresa, deleteEtiquetaDeposito, EstadoEtiquetaDeposito, OrigenEtiquetaDeposito,
 } from "@/lib/depositoDb";
 
@@ -31,6 +31,8 @@ export async function GET(req: NextRequest) {
   const estado: EstadoEtiquetaDeposito = estadoParam === "impresa" ? "impresa" : "pendiente";
 
   await initDepositoTables();
+  // ?aviso=1: lo usan la campana y el avisador (se consultan todo el tiempo): lista mínima de pendientes.
+  if (req.nextUrl.searchParams.get("aviso") === "1") return NextResponse.json({ etiquetas: await getEtiquetasDepositoAviso() });
   const etiquetas = await getEtiquetasDeposito(estado);
   return NextResponse.json({ etiquetas });
 }

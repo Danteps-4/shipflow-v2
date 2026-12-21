@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { readTokens } from "@/lib/tnTokens";
 import { getSessionUserId } from "@/lib/getSessionUser";
 import { requireModule } from "@/lib/permissions";
-import { initTicketsTables, getTickets, createTicket, addAdjunto, CreateTicketData } from "@/lib/ticketsDb";
+import { initTicketsTables, getTickets, getTicketsAviso, createTicket, addAdjunto, CreateTicketData } from "@/lib/ticketsDb";
 import { computeSlaVencimiento } from "@/lib/ticketSla";
 
 export const runtime = "nodejs";
@@ -25,6 +25,8 @@ export async function GET(req: NextRequest) {
 
   const sp = req.nextUrl.searchParams;
   await initTicketsTables();
+  // ?aviso=1: lo usan la campana y el avisador (se consultan todo el tiempo): lista mínima.
+  if (sp.get("aviso") === "1") return NextResponse.json({ tickets: await getTicketsAviso(storeId) });
   const tickets = await getTickets(storeId, {
     q: sp.get("q") ?? undefined,
     estado: sp.get("estado") ?? undefined,

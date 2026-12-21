@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 
 const SEEN_KEY = "tickets_last_seen_ticket_id";
-const POLL_MS = 15000;
+const POLL_MS = 30000;
 
 interface TicketNotif {
   id: number;
@@ -27,7 +27,7 @@ export default function TicketsNotifier() {
     async function checkNew() {
       if (cancelled || !hasAccessRef.current) return;
       try {
-        const r = await fetch("/api/tickets");
+        const r = await fetch("/api/tickets?aviso=1");
         if (!r.ok) return;
         const { tickets } = (await r.json()) as { tickets?: TicketNotif[] };
         if (!Array.isArray(tickets)) return;
