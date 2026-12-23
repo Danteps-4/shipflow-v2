@@ -3,7 +3,7 @@ Receives via stdin: JSON { pdf_b64: str, sku_map?: dict, csv_b64?: str }
 Overlays "SKU: ..." text at the bottom-left of each label page.
 
 Supports two label formats (auto-detected per page):
-  - Andreani:   matches "Interno: #12345"  → font 6pt
+  - Andreani:   matches "Interno: #12345"  → font 6pt scaled to page width
   - Envío Nube (E-Pick): matches "Para: #4487" or "#4487" → font 9pt
 
 Returns base64-encoded modified PDF via stdout.
@@ -19,6 +19,13 @@ import PyPDF2
 from reportlab.pdfgen import canvas
 
 FONT_NAME       = "Helvetica"
+
+# Andreani: 6pt y 8pt de margen en una página de 196pt de ancho, escalados al
+# ancho real. Andreani empezó a mandar el PDF con una página más grande (~290pt)
+# y con tamaños fijos el SKU quedaba diminuto al imprimir.
+ANDREANI_ANCHO_BASE = 196
+ANDREANI_FONT_BASE  = 6
+ANDREANI_LINEAS     = 2   # más que esto pisa el pie de la etiqueta: se achica
 MARGEN_X        = 8
 MARGEN_Y        = 8
 
@@ -100,13 +107,13 @@ def detectar_orden(texto: str):
     """
     nro = extraer_nro_interno(texto)
     if nro:
-        return nro, 6          # Andreani small label → 6pt
+        return nro, None       # Andreani: el tamaño depende de la página
 
     nro = extraer_nro_envionube(texto)
     if nro:
         return nro, 9          # E-Pick full-page label → 9pt
 
-    return None, 6
+    return None, None
 
 
 # ── E-Pick: find Y position below customer name ───────────────────────
@@ -175,6 +182,18 @@ def wrap_text(texto: str, max_width: float, font_name: str, font_size: int, canv
     return lineas
 
 
+def ajustar_andreani(texto: str, ancho_pagina: float, canvas_obj):
+    """Devuelve (tamaño, margen, líneas) para el SKU de una etiqueta de Andreani."""
+    escala = max(1.0, ancho_pagina / ANDREANI_ANCHO_BASE)
+    size   = ANDREANI_FONT_BASE * escala
+    margen = MARGEN_X * escala
+    lineas = wrap_text(texto, ancho_pagina - 2 * margen, FONT_NAME, size, canvas_obj)
+    while len(lineas) > ANDREANI_LINEAS and size > ANDREANI_FONT_BASE:
+        size -= 0.5
+        lineas = wrap_text(texto, ancho_pagina - 2 * margen, FONT_NAME, size, canvas_obj)
+    return size, margen, lineas
+
+
 # ── Main PDF processing ───────────────────────────────────────────────
 
 def process_pdf_labels(pdf_bytes: bytes, skus_map: dict) -> bytes:
@@ -201,17 +220,20 @@ def process_pdf_labels(pdf_bytes: bytes, skus_map: dict) -> bytes:
                 width  = float(page.mediabox.width)
                 height = float(page.mediabox.height)
                 c = canvas.Canvas(packet, pagesize=(width, height))
-                c.setFont(FONT_NAME, font_size)
+                texto_mostrar = f"SKU: {skus_texto}"
 
                 # El ancho de wrap se calcula por página (no un valor fijo):
                 # una etiqueta angosta con un ancho asumido más grande hacía que
                 # el texto se dibujara más allá del borde real y quedara cortado.
-                max_ancho_texto = width - 2 * MARGEN_X
+                es_envionube = font_size == 9
+                if es_envionube:
+                    c.setFont(FONT_NAME, font_size)
+                    lineas = wrap_text(texto_mostrar, width - 2 * MARGEN_X, FONT_NAME, font_size, c)
+                else:
+                    font_size, margen, lineas = ajustar_andreani(texto_mostrar, width, c)
+                    c.setFont(FONT_NAME, font_size)
 
-                texto_mostrar = f"SKU: {skus_texto}"
-                lineas = wrap_text(texto_mostrar, max_ancho_texto, FONT_NAME, font_size, c)
-
-                if font_size == 9:  # E-Pick / Envío Nube: debajo del nombre
+                if es_envionube:     # debajo del nombre
                     y = posicion_sku_envionube(page)
                     for linea in lineas:
                         c.drawString(MARGEN_X, y, linea)
@@ -219,9 +241,9 @@ def process_pdf_labels(pdf_bytes: bytes, skus_map: dict) -> bytes:
                 else:              # Andreani: margen inferior, crece hacia arriba
                     # La primera línea ("SKU: ...") va arriba del bloque y las
                     # siguientes debajo, para respetar el orden de lectura.
-                    y = MARGEN_Y + (len(lineas) - 1) * (font_size + 1)
+                    y = margen + (len(lineas) - 1) * (font_size + 1)
                     for linea in lineas:
-                        c.drawString(MARGEN_X, y, linea)
+                        c.drawString(margen, y, linea)
                         y -= font_size + 1  # hacia abajo
 
                 c.save()
