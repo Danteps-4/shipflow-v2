@@ -13,6 +13,8 @@ function getPool(connectionString: string): Pool {
   let pool = pools.get(connectionString);
   if (!pool) {
     pool = new Pool({ connectionString, max: 5 });
+    // Sin esto, que la base cierre una conexión ociosa es una excepción no capturada.
+    pool.on("error", (e: Error) => console.error("[db] se cortó una conexión ociosa:", e.message));
     pools.set(connectionString, pool);
   }
   return pool;
@@ -35,6 +37,9 @@ export async function conTransaccion<T>(
   if (!connectionString) throw new Error("No hay cadena de conexión: DATABASE_URL no está configurada.");
   for (let intento = 1; ; intento++) {
     const client = await getPool(connectionString).connect();
+    // Un corte entre dos consultas llega como evento suelto; la consulta siguiente ya falla y hace el rollback.
+    const alCortarse = (e: Error) => console.error("[db] se cortó la conexión en una transacción:", e.message);
+    client.on("error", alCortarse);
     try {
       await client.query("BEGIN");
       const resultado = await fn(client as unknown as Queryable);
@@ -49,6 +54,7 @@ export async function conTransaccion<T>(
       }
       throw e;
     } finally {
+      client.removeListener("error", alCortarse);
       client.release();
     }
   }

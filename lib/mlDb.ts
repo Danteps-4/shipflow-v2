@@ -143,14 +143,16 @@ export async function getMlConexionByMlUserId(mlUserId: string): Promise<MlConex
   return rows[0] ?? null;
 }
 
+// Solo reemplaza el refresh token que se gastó: si mientras tanto la cuenta se
+// reconectó (tokens más nuevos), no los pisa.
 export async function updateMlTokens(
-  storeId: string, accessToken: string, refreshToken: string, expiresAt: Date,
+  storeId: string, refreshAnterior: string, accessToken: string, refreshToken: string, expiresAt: Date,
 ): Promise<void> {
   const sql = getDb();
   await sql`
     UPDATE ml_conexiones
     SET access_token = ${accessToken}, refresh_token = ${refreshToken}, expires_at = ${expiresAt.toISOString()}
-    WHERE store_id = ${storeId}
+    WHERE store_id = ${storeId} AND refresh_token = ${refreshAnterior}
   `;
 }
 
