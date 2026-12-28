@@ -52,6 +52,15 @@ export async function requireRetirosSupervisor(req: NextRequest): Promise<Guard>
   return { ok: false, response: NextResponse.json({ error: "Requiere permisos de supervisión" }, { status: 403 }) };
 }
 
+// Para las acciones de Atención que requieren supervisión (hoy, quitarle una
+// pregunta a otro operador que la está respondiendo).
+export async function requireAtencionSupervisor(req: NextRequest): Promise<Guard> {
+  const guard = await requireModule(req, "atencion", "/atencion");
+  if (!guard.ok) return guard;
+  if (guard.user.role === "admin" || guard.user.atencionPuedeSupervisar) return guard;
+  return { ok: false, response: NextResponse.json({ error: "Requiere permisos de supervisión" }, { status: 403 }) };
+}
+
 export async function requireAdmin(req: NextRequest): Promise<Guard> {
   const user = await getCurrentUser(req);
   if (!user) {

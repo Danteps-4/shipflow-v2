@@ -1,6 +1,6 @@
 // Canal en memoria para probar sin publicar nada. Imita las situaciones que importan: pregunta
 // respondida por fuera, y respuesta que sale bien pero cuya confirmación nunca llega.
-import type { Canal, Pregunta, Publicacion } from "./tipos";
+import { SinPublicar, type Canal, type Pregunta, type Publicacion } from "./tipos";
 
 export type FallaFalsa = "antes_de_publicar" | "despues_de_publicar";
 
@@ -39,7 +39,7 @@ export class CanalFalso implements Canal {
     const falla = this.falla;
     this.falla = null;
     if (falla === "antes_de_publicar") throw new Error("Sin conexión con el canal");
-    if (this.preguntas.get(externoId)?.estado !== "sin_responder") throw new Error("La pregunta ya no está pendiente");
+    if (this.preguntas.get(externoId)?.estado !== "sin_responder") throw new SinPublicar("La pregunta ya no está pendiente");
     this.marcarRespondida(externoId, texto);
     this.publicadas.push({ externoId, texto });
     if (falla === "despues_de_publicar") throw new Error("El canal no contestó a tiempo");

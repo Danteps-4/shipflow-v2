@@ -25,6 +25,10 @@ export interface Publicacion {
   variantes: { nombre: string; disponible: number; sku: string }[];
 }
 
+// Error que garantiza que no se publicó nada. Cualquier otro error al responder deja la duda:
+// la respuesta pudo haber salido, y no se reintenta sin comprobarlo antes.
+export class SinPublicar extends Error {}
+
 export interface Canal {
   id: string;
   listarSinResponder(): Promise<Pregunta[]>;

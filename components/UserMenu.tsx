@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
+import AtencionNotificationBell from "@/components/AtencionNotificationBell";
 import TicketsNotificationBell from "@/components/TicketsNotificationBell";
 import DepositoNotificationBell from "@/components/DepositoNotificationBell";
 import ConciliacionNotificationBell from "@/components/ConciliacionNotificationBell";
@@ -29,6 +30,7 @@ export default function UserMenu() {
 
   return (
     <div style={{ display: "flex", alignItems: "center", gap: "0.6rem" }}>
+      <AtencionNotificationBell />
       <TicketsNotificationBell />
       <DepositoNotificationBell />
       <ConciliacionNotificationBell />

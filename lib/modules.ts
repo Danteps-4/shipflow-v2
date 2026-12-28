@@ -1,6 +1,7 @@
 export const MODULE_KEYS = [
   "pedidos",
   "mercadolibre",
+  "atencion",
   "stock",
   "finanzas",
   "creativo",
@@ -21,6 +22,7 @@ export const ALL_MODULES: ModuleKey[] = [...MODULE_KEYS];
 export const MODULE_LABELS: Record<ModuleKey, string> = {
   pedidos: "Pedidos",
   mercadolibre: "Mercado Libre",
+  atencion: "Atención al Cliente",
   stock: "Stock",
   finanzas: "Finanzas",
   creativo: "Creativo",

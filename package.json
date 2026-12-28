@@ -16,7 +16,7 @@
     "test:ventas": "tsx tests/ventasTn.test.ts",
     "test:abastecimiento": "tsx tests/abastecimiento.test.ts && tsx tests/abastecimientoImport.test.ts",
     "test:skus": "tsx tests/conciliacionSkus.test.ts",
-    "test:atencion": "tsx tests/atencion.test.ts",
+    "test:atencion": "tsx tests/atencion.test.ts && tsx tests/atencionBandeja.test.ts",
     "test:atencion:staging": "tsx tests/atencion.staging.ts",
     "test:mltokens": "tsx tests/mlTokens.test.ts",
     "test:ventas:ml": "tsx tests/ventasMl.test.ts",

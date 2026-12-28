@@ -23,7 +23,7 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
 
   const body = await req.json() as {
     role?: string; modules?: string[]; linkAccess?: string[]; linkActions?: unknown;
-    ticketsPuedeSupervisar?: boolean; retirosPuedeSupervisar?: boolean;
+    ticketsPuedeSupervisar?: boolean; retirosPuedeSupervisar?: boolean; atencionPuedeSupervisar?: boolean;
   };
   const role = body.role === "admin" ? "admin" : "member";
   const modules = (body.modules ?? []).filter(isModuleKey);
@@ -31,8 +31,9 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
   const linkActions = sanitizeLinkActions(body.linkActions);
   const ticketsPuedeSupervisar = body.ticketsPuedeSupervisar === true;
   const retirosPuedeSupervisar = body.retirosPuedeSupervisar === true;
+  const atencionPuedeSupervisar = body.atencionPuedeSupervisar === true;
 
-  const updated = updateUserAccess(params.id, { role, modules, linkAccess, linkActions, ticketsPuedeSupervisar, retirosPuedeSupervisar });
+  const updated = updateUserAccess(params.id, { role, modules, linkAccess, linkActions, ticketsPuedeSupervisar, retirosPuedeSupervisar, atencionPuedeSupervisar });
   if (!updated) return NextResponse.json({ error: "Usuario no encontrado" }, { status: 404 });
 
   return NextResponse.json({
@@ -41,6 +42,7 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
       role: updated.role, modules: updated.modules, linkAccess: updated.linkAccess, linkActions: updated.linkActions,
       ticketsPuedeSupervisar: updated.ticketsPuedeSupervisar,
       retirosPuedeSupervisar: updated.retirosPuedeSupervisar,
+      atencionPuedeSupervisar: updated.atencionPuedeSupervisar,
     },
   });
 }

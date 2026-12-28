@@ -20,6 +20,7 @@ export async function GET(req: NextRequest) {
       linkAccess: user.linkAccess, linkActions: user.linkActions,
       ticketsPuedeSupervisar: user.ticketsPuedeSupervisar,
       retirosPuedeSupervisar: user.retirosPuedeSupervisar,
+      atencionPuedeSupervisar: user.atencionPuedeSupervisar,
     },
   });
 }

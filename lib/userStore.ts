@@ -35,6 +35,8 @@ export interface User {
   // Mismo criterio que ticketsPuedeSupervisar, para Retiros Presenciales
   // (cancelar, eliminar, entregar con saldo pendiente sin cobrar).
   retirosPuedeSupervisar?: boolean;
+  // Mismo criterio, para Atención al Cliente.
+  atencionPuedeSupervisar?: boolean;
 }
 
 // Usuarios creados antes de que existiera role/modules no tienen esos campos
@@ -98,7 +100,7 @@ export function updateUserAccess(
   id: string,
   access: {
     role: UserRole; modules: ModuleKey[]; linkAccess?: string[]; linkActions?: Record<string, LinkAction[]>;
-    ticketsPuedeSupervisar?: boolean; retirosPuedeSupervisar?: boolean;
+    ticketsPuedeSupervisar?: boolean; retirosPuedeSupervisar?: boolean; atencionPuedeSupervisar?: boolean;
   }
 ): User | null {
   const users = readUsers();
@@ -110,6 +112,7 @@ export function updateUserAccess(
   user.linkActions = access.linkActions;
   user.ticketsPuedeSupervisar = access.ticketsPuedeSupervisar;
   user.retirosPuedeSupervisar = access.retirosPuedeSupervisar;
+  user.atencionPuedeSupervisar = access.atencionPuedeSupervisar;
   writeUsers(users);
   return user;
 }

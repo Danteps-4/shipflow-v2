@@ -99,6 +99,20 @@ const TOOL_GROUPS = [
     ],
   },
   {
+    label: "Atención al Cliente",
+    module: "atencion" as ModuleKey,
+    tools: [
+      {
+        href: "/atencion",
+        icon: "fas fa-comments",
+        color: "#06b6d4",
+        title: "Preguntas",
+        description: "Respondé las preguntas de tus publicaciones de Mercado Libre desde un solo lugar, sin contestar dos veces la misma.",
+        tags: ["Mercado Libre", "Preguntas", "Historial"],
+      },
+    ],
+  },
+  {
     label: "Finanzas",
     module: "finanzas" as ModuleKey,
     tools: [

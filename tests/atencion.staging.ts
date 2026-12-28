@@ -1,5 +1,5 @@
 // Lo que PGlite no puede probar (varias conexiones a la vez y cortes), contra la base de staging.
-// Usa una conexión de Mercado Libre inventada y un esquema propio que borra al final. Nunca llama
+// Usa una conexión de Mercado Libre inventada y un esquema propio que borra al final (también las tablas atc_). Nunca llama
 // a Mercado Libre.   npm run test:atencion:staging  (con STAGING_DATABASE_URL en el entorno)
 import assert from "node:assert/strict";
 
@@ -8,8 +8,9 @@ if (!URL_STAGING) throw new Error("Falta STAGING_DATABASE_URL");
 if (URL_STAGING === process.env.DATABASE_URL) throw new Error("STAGING_DATABASE_URL es igual a DATABASE_URL: se aborta para no tocar producción");
 process.env.DATABASE_URL = URL_STAGING;
 
-const TIENDA = "QA-ATENCION";
-const ESQUEMA = "qa_atencion";
+// Propios de cada corrida, para que dos a la vez no se pisen.
+const TIENDA = `QA-ATENCION-${process.pid}`;
+const ESQUEMA = `qa_atencion_${process.pid}`;
 const dormir = (ms: number) => new Promise(r => setTimeout(r, ms));
 
 async function main() {
@@ -26,7 +27,7 @@ async function main() {
   const reiniciar = async () => {
     await sql`DELETE FROM ml_conexiones WHERE store_id = ${TIENDA}`;
     await sql`INSERT INTO ml_conexiones (store_id, ml_user_id, nickname, access_token, refresh_token, expires_at)
-              VALUES (${TIENDA}, 'qa-atencion', 'QA', 'viejo', 'r1', NOW() - interval '1 minute')`;
+              VALUES (${TIENDA}, ${TIENDA}, 'QA', 'viejo', 'r1', NOW() - interval '1 minute')`;
   };
   const gastados: string[] = [];
   const deps = (antes: () => Promise<unknown> = () => dormir(1000)): Deps => ({
@@ -72,6 +73,30 @@ async function main() {
     assert.equal(new Set(vistos).size, 10);
     assert.equal(resultados.reduce((s, x) => s + x.hechos, 0), 10);
     console.log("ok - cuatro procesadores a la vez se reparten la cola sin repetir");
+
+    const { migrarAtencion, responderConsulta, leerConsulta } = await import("../lib/atencion/consultas");
+    const { sincronizarCuenta } = await import("../lib/atencion/servicio");
+    const { CanalFalso } = await import("../lib/atencion/canales/falso");
+    await Promise.all([tx(migrarAtencion), tx(migrarAtencion)]);
+    await tx(db => db.query(`INSERT INTO atc_cuentas (canal, externo_id, nombre, store_id, activa) VALUES ('falso','1','QA','QA',TRUE)`));
+    const cuenta = { id: 1, canal: "falso", externoId: "1", nombre: "QA", storeId: "QA" };
+    const canal = new CanalFalso();
+    canal.agregarPregunta("1", "P", "¿Hay stock?");
+    await Promise.all([1, 2, 3].map(() => sincronizarCuenta(tx, canal, cuenta)));
+    // Sincronizar a la vez no duplica, pero el id de la que gana no siempre es el 1.
+    const filas = (await tx(db => db.query(`SELECT id FROM atc_consultas`))).rows;
+    assert.equal(filas.length, 1);
+    const id = Number(filas[0].id);
+    const responder = canal.responder.bind(canal);
+    canal.responder = async (externoId, texto) => { await dormir(400); await responder(externoId, texto); }; // deja la ventana abierta
+    const intentos = await Promise.allSettled(["Ana", "Beto", "Caro", "Dani"].map(n => responderConsulta(tx, canal, id, `Soy ${n}`, { id: n, nombre: n })));
+    const buenos = intentos.filter(i => i.status === "fulfilled").length;
+    const final = await tx(db => leerConsulta(db, "falso", id));
+    assert.equal(buenos, 1, intentos.map(i => (i.status === "rejected" ? `${i.reason?.code ?? ""} ${i.reason?.message}` : i.value)).join(" | "));
+    assert.equal(canal.publicadas.length, 1);
+    assert.equal(final?.respuesta, canal.publicadas[0].texto);
+    assert.equal(final?.envios.length, 1);
+    console.log("ok - cuatro operadores responden a la vez y se publica una sola respuesta");
   } finally {
     await sql`DELETE FROM ml_conexiones WHERE store_id = ${TIENDA}`;
     await sql.query(`DROP SCHEMA IF EXISTS ${ESQUEMA} CASCADE`);

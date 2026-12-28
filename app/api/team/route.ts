@@ -19,6 +19,7 @@ export async function GET(req: NextRequest) {
     linkActions: u.linkActions,
     ticketsPuedeSupervisar: u.ticketsPuedeSupervisar,
     retirosPuedeSupervisar: u.retirosPuedeSupervisar,
+    atencionPuedeSupervisar: u.atencionPuedeSupervisar,
     createdAt: u.createdAt,
   }));
   return NextResponse.json({ users });

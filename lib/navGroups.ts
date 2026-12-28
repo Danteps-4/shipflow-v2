@@ -20,14 +20,15 @@ export interface SubApartado {
   // Agregar/Editar/Eliminar por separado (ver /equipo).
   acciones?: boolean;
   // true = este sub apartado admite un checkbox propio "Puede supervisar"
-  // (hoy Tickets y Retiros). No reusa `acciones`/LinkAction porque
+  // (hoy Tickets, Retiros y Atención). No reusa `acciones`/LinkAction porque
   // "supervisor" es una capacidad de aprobación, no un verbo CRUD — ver
   // lib/permissions.ts. Cada módulo tiene su propio flag booleano en User
-  // (ticketsPuedeSupervisar / retirosPuedeSupervisar) en vez de uno
+  // (ticketsPuedeSupervisar / retirosPuedeSupervisar / atencionPuedeSupervisar) en vez de uno
   // genérico, mismo criterio de "no compartir infraestructura sensible
   // entre módulos independientes" que ya se usa en el resto de la app.
   ticketsSupervisor?: boolean;
   retirosSupervisor?: boolean;
+  atencionSupervisor?: boolean;
 }
 
 export interface Apartado {
@@ -55,6 +56,13 @@ export const NAV_GROUPS: Apartado[] = [
       { href: "/mercadolibre", icon: "fas fa-plug", label: "Conectar Mercado Libre" },
       { href: "/mercadolibre/pedidos", icon: "fas fa-receipt", label: "Pedidos ML" },
       { href: "/etiquetas-ml", icon: "fas fa-barcode", label: "Etiquetas ML (ZPL → PDF)" },
+    ],
+  },
+  {
+    label: "Atención al Cliente",
+    module: "atencion",
+    subApartados: [
+      { href: "/atencion", icon: "fas fa-comments", label: "Preguntas", atencionSupervisor: true },
     ],
   },
   {

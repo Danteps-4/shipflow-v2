@@ -1,6 +1,6 @@
 # Atención IA: propuesta de arquitectura
 
-Fecha: 27/12/2026. Estado: **fase 0 hecha**; el resto es propuesta.
+Fecha: 27/12/2026. Estado: **fases 0 y 1 hechas**, la 1 probada con preguntas simuladas porque Mercado Libre todavía no da permiso para leerlas; el resto es propuesta.
 
 Decisiones: entra solo la cuenta ECOMDOT (tienda NUVEO); la supervisora responde y valida el conocimiento.
 
@@ -56,12 +56,12 @@ Tres capas separadas, para poder sumar WhatsApp o Tiendanube después:
 
 - El webhook guarda el aviso y contesta 200 enseguida. El procesador pide el detalle a Mercado Libre; nunca confía en el contenido del aviso.
 - Reintentos con espera creciente y estado `error` visible en pantalla.
-- Barrido periódico (cada pocos minutos, dentro del servidor de Railway): pendientes que no llegaron por webhook y preguntas respondidas por fuera.
-- Importación inicial del historial, paginada y sin generar borradores.
+- Barrido cada 3 minutos **mientras alguien tenga ShipFlow abierto**, y también al llegar un aviso: pendientes que no llegaron por webhook y preguntas respondidas por fuera. No hay un proceso permanente, para no mantener la base despierta sin necesidad (`lib/atencion/servicio.ts`).
+- La primera sincronización trae todas las preguntas sin responder. El historial ya respondido se importa en la fase 3.
 
 ### Envío sin duplicados
 
-1. Bloqueo visible al abrir la pregunta ("la está respondiendo Ana"), con vencimiento.
+1. Bloqueo visible al empezar a escribir ("la está respondiendo Ana"), con vencimiento a los 3 minutos.
 2. La base admite un solo envío activo por pregunta.
 3. Antes de publicar se vuelve a consultar que siga sin responder.
 4. Si Mercado Libre no contesta a tiempo, queda en `incierta`: se consulta el estado antes de reintentar. Nunca se reintenta a ciegas.
@@ -134,7 +134,7 @@ Permiso de supervisor propio (validar conocimiento, cambiar modos), con el mismo
 
 ### Pruebas sin publicar nada
 
-- Todo se prueba contra el canal falso.
+- Todo se prueba contra el canal falso: `npm run dev:staging` y abrir `/atencion`. Ese modo no existe en producción ni contra su base.
 - **La rama de staging tiene tokens reales**: ahí no se corre ningún flujo de Mercado Libre.
 - En producción, `ATENCION_ENVIO_ACTIVO=0` hasta que autorices el primer envío.
 
