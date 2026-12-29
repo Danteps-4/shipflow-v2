@@ -52,12 +52,14 @@ export async function requireRetirosSupervisor(req: NextRequest): Promise<Guard>
   return { ok: false, response: NextResponse.json({ error: "Requiere permisos de supervisión" }, { status: 403 }) };
 }
 
-// Para las acciones de Atención que requieren supervisión (hoy, quitarle una
-// pregunta a otro operador que la está respondiendo).
+export const supervisaAtencion = (user: User): boolean => user.role === "admin" || !!user.atencionPuedeSupervisar;
+
+// Para las acciones de Atención que requieren supervisión: quitarle una pregunta a otro operador que la
+// está respondiendo. Aprobar conocimiento usa el mismo permiso, con el acceso a esa sección.
 export async function requireAtencionSupervisor(req: NextRequest): Promise<Guard> {
   const guard = await requireModule(req, "atencion", "/atencion");
   if (!guard.ok) return guard;
-  if (guard.user.role === "admin" || guard.user.atencionPuedeSupervisar) return guard;
+  if (supervisaAtencion(guard.user)) return guard;
   return { ok: false, response: NextResponse.json({ error: "Requiere permisos de supervisión" }, { status: 403 }) };
 }
 

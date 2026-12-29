@@ -11,6 +11,7 @@ import { encolar, procesarPendientes, type Aviso, type Evento, type Transaccion 
 import {
   comprobarEnvio, guardarHistorial, guardarPregunta, guardarPublicacion, marcarEliminada, migrarAtencion, type Cuenta,
 } from "./consultas";
+import { migrarConocimiento } from "./conocimiento";
 import type { Canal } from "./canales/tipos";
 import { SinPermiso } from "./canales/mercadolibre";
 import { asegurarCuentas, canalActivo, canalDe, modoDemo } from "./fabrica";
@@ -33,7 +34,7 @@ export const lectura: Queryable = {
 let esquema: Promise<void> | null = null;
 export const asegurarEsquema = (): Promise<void> => (esquema ??= (async () => {
   if (!modoDemo()) await initMlTables();
-  await tx(async db => { await migrarAtencion(db); await asegurarCuentas(db); });
+  await tx(async db => { await migrarAtencion(db); await migrarConocimiento(db); await asegurarCuentas(db); });
 })().catch(e => { esquema = null; throw e; }));
 
 const aCuenta = (r: Record<string, unknown>): Cuenta => ({

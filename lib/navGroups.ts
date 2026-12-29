@@ -63,6 +63,7 @@ export const NAV_GROUPS: Apartado[] = [
     module: "atencion",
     subApartados: [
       { href: "/atencion", icon: "fas fa-comments", label: "Preguntas", atencionSupervisor: true },
+      { href: "/atencion/conocimiento", icon: "fas fa-book-open", label: "Conocimiento" },
     ],
   },
   {

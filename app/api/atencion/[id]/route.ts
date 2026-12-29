@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAtencionSupervisor, requireModule } from "@/lib/permissions";
 import { comprobarEnvio, Conflicto, leerConsulta, responderConsulta, soltarConsulta, tomarConsulta } from "@/lib/atencion/consultas";
+import { conocimientoPara } from "@/lib/atencion/conocimiento";
 import { canalActivo, canalDe, puedeEnviar } from "@/lib/atencion/fabrica";
 import { asegurarEsquema, cuentaPorId, lectura, tx } from "@/lib/atencion/servicio";
 
@@ -17,7 +18,9 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
   if (!id) return error("Pregunta inválida", 400);
   await asegurarEsquema();
   const consulta = await leerConsulta(lectura, canalActivo(), id);
-  return consulta ? NextResponse.json({ consulta }) : error("La pregunta no existe", 404);
+  if (!consulta) return error("La pregunta no existe", 404);
+  const conocimiento = consulta.estado === "pendiente" ? await conocimientoPara(lectura, consulta.cuentaId, consulta.publicacion?.sku ?? "") : [];
+  return NextResponse.json({ consulta, conocimiento });
 }
 
 export async function POST(req: NextRequest, { params }: { params: { id: string } }) {

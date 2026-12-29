@@ -110,6 +110,14 @@ const TOOL_GROUPS = [
         description: "Respondé las preguntas de tus publicaciones de Mercado Libre desde un solo lugar, sin contestar dos veces la misma.",
         tags: ["Mercado Libre", "Preguntas", "Historial"],
       },
+      {
+        href: "/atencion/conocimiento",
+        icon: "fas fa-book-open",
+        color: "#06b6d4",
+        title: "Conocimiento",
+        description: "Los datos de cada producto y las preguntas frecuentes, aprobados por un supervisor, para responder siempre lo mismo.",
+        tags: ["Productos", "Preguntas frecuentes", "Aprobación"],
+      },
     ],
   },
   {

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ConsultaDetalle } from "@/lib/atencion/consultas";
+import type { Dato } from "@/lib/atencion/conocimiento";
 
 const MAX = 2000; // igual que MAX_RESPUESTA, que valida el servidor
 const RENOVAR_MS = 60_000;
@@ -32,6 +33,7 @@ interface Props {
 
 export default function AtencionDetalle({ id, yo, envioActivo, version, onVolver, onRespondida, onCambio }: Props) {
   const [c, setC] = useState<ConsultaDetalle | null>(null);
+  const [datos, setDatos] = useState<Dato[]>([]);
   const [texto, setTexto] = useState(() => borradores.get(id) ?? "");
   const [error, setError] = useState<string | null>(null);
   const [enviando, setEnviando] = useState(false);
@@ -43,7 +45,7 @@ export default function AtencionDetalle({ id, yo, envioActivo, version, onVolver
       const r = await fetch(`/api/atencion/${id}`);
       const d = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(d.error ?? "No se pudo cargar la pregunta");
-      setC(d.consulta);
+      setC(d.consulta); setDatos(d.conocimiento ?? []);
     } catch (e) { setError(e instanceof Error ? e.message : "Error"); }
   }, [id]);
   useEffect(() => {
@@ -75,6 +77,11 @@ export default function AtencionDetalle({ id, yo, envioActivo, version, onVolver
   }, [accion, tomar]);
 
   function escribir(v: string) { setTexto(v); if (v) borradores.set(id, v); else borradores.delete(id); }
+
+  function usar(d: Dato) {
+    if (!tomada.current && !texto) tomar();
+    escribir(texto.trim() ? `${texto.trimEnd()}\n${d.contenido}` : d.contenido);
+  }
 
   async function responder() {
     setEnviando(true); setError(null);
@@ -162,6 +169,22 @@ export default function AtencionDetalle({ id, yo, envioActivo, version, onVolver
         </div>
       ) : (
         <div>
+          {datos.length > 0 && (
+            <details style={{ marginBottom: "0.9rem", fontSize: "0.82rem", border: "1px solid var(--border-color)", borderRadius: "var(--radius)", padding: "0.6rem 0.8rem" }}>
+              <summary style={{ cursor: "pointer" }}><i className="fas fa-book-open" style={{ color: "var(--primary-color)" }} /> Datos aprobados para responder ({datos.length})</summary>
+              <ul style={{ listStyle: "none", padding: 0, margin: "0.5rem 0 0", maxHeight: 260, overflowY: "auto" }}>
+                {datos.map(d => (
+                  <li key={d.id} style={{ display: "flex", gap: "0.6rem", alignItems: "flex-start", padding: "0.45rem 0", borderTop: "1px solid var(--border-color)" }}>
+                    <span style={{ flex: 1, minWidth: 0, overflowWrap: "anywhere" }}>
+                      <strong>{d.tema}</strong>{d.producto && <span style={{ color: "var(--text-muted)" }}> · {d.producto}</span>}{d.siempreRevisar && <span className="sf-badge sf-badge-warning" style={{ marginLeft: "0.4rem" }}>Tema delicado</span>}
+                      <span style={{ display: "block", whiteSpace: "pre-wrap", color: "var(--text-muted)" }}>{d.contenido}</span>
+                    </span>
+                    <button className="sf-btn-edit" disabled={enviando} onClick={() => usar(d)}>Usar</button>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
           <label className="sf-label" htmlFor="atc-respuesta">Tu respuesta</label>
           <textarea id="atc-respuesta" className="sf-input" style={{ minHeight: "8rem", marginTop: "0.4rem" }} value={texto} disabled={enviando}
             placeholder="Escribí la respuesta que va a ver el comprador" onChange={e => { if (!tomada.current && !texto) tomar(); escribir(e.target.value); }} />

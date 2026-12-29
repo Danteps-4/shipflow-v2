@@ -1,6 +1,6 @@
 # Atención IA: propuesta de arquitectura
 
-Fecha: 27/12/2026, actualizada el 29/12/2026. Estado: **fases 0 y 1 hechas y leyendo preguntas reales**; la fase 2 empezó por la importación del historial; el resto es propuesta.
+Fecha: 27/12/2026, actualizada el 29/12/2026. Estado: **fases 0 y 1 hechas y leyendo preguntas reales**; de la fase 2 están la importación del historial y la base de conocimiento con aprobación (`/atencion/conocimiento`); faltan los borradores con IA. El resto es propuesta.
 
 Decisiones: entra solo la cuenta ECOMDOT (tienda NUVEO); la supervisora responde y valida el conocimiento.
 
@@ -97,12 +97,12 @@ Todo nuevo, con prefijo `atc_`. No se modifica ninguna tabla existente.
 |---|---|---|
 | `atc_marcas` | nombre, sociedad, tono, instrucciones, modo | |
 | `atc_cuentas` | canal, id externo, marca, tienda para stock, modo | única por (canal, id externo) |
-| `atc_productos` | marca, nombre, SKU, modo, revisión obligatoria | |
+| `atc_productos` | **hecha**: cuenta, nombre, códigos de SKU que abarca (un combo toma los de cada parte) | |
 | `atc_publicaciones` | cuenta, item, producto, título, imagen, atributos, descripción, estado, disponible, fecha de sincronización | única por (cuenta, item) |
 | `atc_consultas` | cuenta, id externo, publicación, texto, estado, motivos, recibida y respondida, origen de la respuesta, bloqueo, versión | única por (cuenta, id externo) |
 | `atc_borradores` | consulta, texto, proveedor, modelo, versión del prompt, fuentes, tokens, costo, demora | |
 | `atc_envios` | consulta, texto, borrador, operador, modo, estado, error | un solo envío activo o exitoso por consulta |
-| `atc_conocimiento` | marca, producto, tipo, contenido, estado, versión, origen, autor, validador | |
+| `atc_conocimiento` | **hecha**: cuenta, producto (o general), tema, contenido aprobado, cambio propuesto, siempre revisar, versión, origen, autor, validador; con su historial | |
 | `atc_documentos` | conocimiento, archivo, texto extraído | |
 | `atc_eventos` | cola de avisos: canal, recurso, intentos, próximo intento, error | un pendiente por cuenta y recurso; entrega "al menos una vez", nunca dos a la vez del mismo recurso |
 | `atc_auditoria` | consulta, acción, actor, detalle, fecha | solo se agregan filas |

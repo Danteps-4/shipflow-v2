@@ -313,7 +313,7 @@ export default function EquipoPage() {
                                               disabled={!subChecked || savingId === u.id}
                                               onChange={() => toggleAtencionSupervisor(u)}
                                             />
-                                            Puede supervisar (tomar preguntas que está respondiendo otra persona)
+                                            Puede supervisar (tomar preguntas que está respondiendo otra persona y aprobar conocimiento)
                                           </label>
                                         </div>
                                       )}
