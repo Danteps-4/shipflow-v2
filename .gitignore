@@ -49,3 +49,6 @@ users.json
 stores_*.json
 tokens.json
 stores.json
+
+# informe local de la prueba de IA: trae preguntas reales
+/prueba-ia-atencion.md

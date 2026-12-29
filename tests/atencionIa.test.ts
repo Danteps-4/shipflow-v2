@@ -1,0 +1,166 @@
+// Borradores con IA: qué se le manda, qué se controla y cuándo se puede pedir uno.   npm run test:atencion
+import { describe, it, before, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import { PGlite } from "@electric-sql/pglite";
+import type { Queryable } from "../lib/inventario";
+import { Conflicto, migrarAtencion } from "../lib/atencion/consultas";
+import { crearEntrada, guardarProducto, migrarConocimiento, type Dato } from "../lib/atencion/conocimiento";
+import { cambiarIa, consultasSinBorrador, gastoDelMes, generarBorrador, leerBorrador, migrarBorradores, semaforos } from "../lib/atencion/borradores";
+import { armarContexto, huellaDe } from "../lib/atencion/ia/contexto";
+import { revisar } from "../lib/atencion/ia/controles";
+import { crearAnthropic, ErrorIA, type ProveedorIA, type Salida } from "../lib/atencion/ia/proveedor";
+
+const dato = (o: Partial<Dato> = {}): Dato => ({ id: 1, producto: "Abdomen", tema: "Medidas", contenido: "Mide 116 cm por 16,5 cm.", siempreRevisar: false, version: 1, ...o });
+const publicacion = { titulo: "Cinturón", descripcion: "Trae 4 electrodos", activa: true, disponible: 37, atributos: [{ nombre: "Marca", valor: "X" }], variantes: [{ nombre: "Negro", disponible: 21, sku: "INTERNO" }] };
+const salida = (o: Partial<Salida> = {}): Salida => ({ respuesta: "¡Hola! Mide 116 cm. ¡Saludos!", categoria: "producto", motivos: [], falta: null, fuentes: ["D1"], ...o });
+const control = (o: Partial<Salida>, pregunta = "¿Cuánto mide?", datos = [dato()]) => revisar(armarContexto({ texto: pregunta, publicacion }, datos), datos, salida(o));
+
+describe("Atención: lo que recibe la IA", () => {
+  it("no lleva contactos del comprador, cantidades de stock ni códigos internos", () => {
+    const t = JSON.stringify(armarContexto({ texto: "Soy ana@mail.com, 11 5555-1234, DNI 30123456. ¿Sirve?", publicacion }, [dato()]));
+    for (const no of ["ana@mail.com", "5555", "30123456", "37", "21", "INTERNO"]) assert.ok(!t.includes(no), no);
+    assert.ok(t.includes("¿Sirve?") && t.includes("116 cm") && t.includes("se_puede_comprar\":true"));
+  });
+  it("la huella cambia si cambia un dato o la disponibilidad, no la cantidad", () => {
+    const h = (p = publicacion, d = dato()) => huellaDe(armarContexto({ texto: "x", publicacion: p }, [d]));
+    assert.equal(h({ ...publicacion, disponible: 36 }), h());
+    assert.notEqual(h({ ...publicacion, disponible: 0 }), h());
+    assert.notEqual(h(publicacion, dato({ contenido: "Mide 120 cm" })), h());
+  });
+});
+
+describe("Atención: controles sobre lo que escribe la IA", () => {
+  it("con un dato aprobado y nada raro queda sin alertas", () => assert.deepEqual(control({}), { texto: "¡Hola! Mide 116 cm. ¡Saludos!", motivos: [], fuentes: [1] }));
+  it("avisa los números que no están en los datos", () => {
+    assert.match(control({ respuesta: "Mide 116 cm y dura 45 minutos" }).motivos.join(), /45\./);
+    assert.deepEqual(control({ respuesta: "Mide 16.5 cm; para tus 110 cm va" }, "Mido 110 cm, ¿va?").motivos, []);
+  });
+  it("un dato no citado o inventado no respalda nada", () => {
+    assert.match(control({ fuentes: ["D99"] }).motivos.join(), /116[^]*No indica de dónde/);
+    assert.deepEqual(control({ fuentes: ["D99"] }).fuentes, []);
+  });
+  it("lo que sale de la publicación se marca", () => assert.match(control({ respuesta: "Trae 4 electrodos", fuentes: ["publicacion"] }).motivos.join(), /no está aprobada/));
+  it("descarta contactos y enlaces", () => {
+    for (const r of ["Escribinos al 11 5555-1234", "ventas@tienda.com", "Mirá www.tienda", "Hablanos por WhatsApp", "https://x.y"]) assert.equal(control({ respuesta: r }).texto, null, r);
+  });
+  it("salud: siempre se marca, y sin dato aprobado no hay texto", () => {
+    assert.match(control({}, "¿Lo puedo usar si estoy EMBARAZADA?").motivos.join(), /salud/);
+    assert.equal(control({ categoria: "salud", fuentes: ["publicacion"], respuesta: "Sí, podés" }, "Tengo marcapasos").texto, null);
+    const d = [dato({ tema: "Contraindicaciones", contenido: "No usar con marcapasos.", siempreRevisar: true })];
+    const r = control({ categoria: "salud", respuesta: "No se debe usar con marcapasos." }, "Tengo marcapasos", d);
+    assert.ok(r.texto && r.motivos.some(m => /salud/.test(m)) && r.motivos.some(m => /delicado: Contraindicaciones/.test(m)));
+  });
+  it("marca garantía, reclamos y promesas aunque la IA no lo haga", () => {
+    assert.match(control({}, "¿Tiene garantía?").motivos.join(), /garantía/);
+    assert.match(control({}, "Lo compré y no prende").motivos.join(), /reclamo/);
+    assert.match(control({ respuesta: "Te ayuda a bajar de peso y reducir medidas" }).motivos.join(), /resultados/);
+  });
+  it("sin respuesta sigue diciendo por qué", () => assert.deepEqual(control({ respuesta: null, motivos: ["falta_informacion"], fuentes: [] }), { texto: null, motivos: ["Falta información para contestar todo."], fuentes: [] }));
+});
+
+describe("Atención: pedido a Anthropic", () => {
+  const pedir = async (status: number, cuerpo: object) => {
+    let enviado: { model?: string; system?: string; messages?: unknown; output_config?: { format: { type: string } } } = {}, cabeceras = new Headers();
+    const falso = (async (_u: unknown, i: RequestInit) => { enviado = JSON.parse(i.body as string); cabeceras = new Headers(i.headers); return new Response(JSON.stringify(cuerpo), { status, headers: { "content-type": "application/json" } }); }) as unknown as typeof fetch;
+    const r = await crearAnthropic({ clave: "prueba", fetch: falso, reintentos: 0 }).generar("Reglas", { pregunta: "¿?" }).catch(e => e);
+    return { r, enviado, cabeceras };
+  };
+  const mensaje = (o: object) => ({ id: "m", type: "message", role: "assistant", model: "claude-opus-5-6", stop_reason: "end_turn", usage: { input_tokens: 1000, output_tokens: 100 }, content: [{ type: "thinking", thinking: "", signature: "" }, { type: "text", text: JSON.stringify(salida()) }], ...o });
+
+  it("manda reglas y datos por separado, y calcula el costo", async () => {
+    const { r, enviado, cabeceras } = await pedir(200, mensaje({}));
+    assert.deepEqual([r.salida, r.uso.costo], [salida(), 0.006]);
+    assert.deepEqual([enviado.model, enviado.system, enviado.messages, enviado.output_config?.format.type], ["claude-opus-5-6", "Reglas", [{ role: "user", content: '{"pregunta":"¿?"}' }], "json_schema"]);
+    assert.equal(cabeceras.get("authorization"), "Bearer prueba");
+    for (const no of ["tools", "temperature", "thinking"]) assert.ok(!(no in enviado), no);
+  });
+  it("lo que no se puede usar es un error, pero se cuenta lo gastado", async () => {
+    for (const o of [{ stop_reason: "refusal", content: [] }, { stop_reason: "max_tokens" }, { stop_reason: "schema_enforcement_failed" }, { content: [{ type: "text", text: "{" }] }, { content: [{ type: "text", text: '{"respuesta":1}' }] }]) {
+      const { r } = await pedir(200, mensaje(o));
+      assert.ok(r instanceof ErrorIA && r.uso?.costo === 0.006, JSON.stringify(o));
+    }
+  });
+  it("una clave rechazada se explica sin mostrarla", async () => {
+    const { r } = await pedir(401, { type: "error", error: { type: "authentication_error", message: "invalid x-api-key" } });
+    assert.ok(r instanceof ErrorIA && /ANTHROPIC_API_KEY/.test(r.message) && !r.message.includes("prueba"));
+  });
+});
+
+describe("Atención: borradores", () => {
+  let pg: PGlite;
+  const db = () => pg as unknown as Queryable;
+  const tx = <T,>(f: (d: Queryable) => Promise<T>) => pg.transaction(t => f(t as unknown as Queryable)) as Promise<T>;
+  let pedidos = 0;
+  const ia = (o: { salida?: Partial<Salida>; falla?: Error; costo?: number } = {}): ProveedorIA => ({
+    async generar() { pedidos++; await new Promise(r => setTimeout(r, 20)); if (o.falla) throw o.falla; return { salida: salida(o.salida), uso: { modelo: "m", tokensEntrada: 10, tokensSalida: 5, costo: o.costo ?? 0.01 } }; },
+  });
+  const hacer = (p = ia(), id = 1, tope?: number) => generarBorrador(tx, p, "falso", id, "Ana", tope);
+  const n = async (donde = "TRUE") => Number((await pg.query<{ n: number }>(`SELECT COUNT(*)::int AS n FROM atc_borradores WHERE ${donde}`)).rows[0].n);
+
+  before(async () => { pg = new PGlite(); for (let i = 0; i < 2; i++) { await migrarAtencion(db()); await migrarConocimiento(db()); await migrarBorradores(db()); } });
+  beforeEach(async () => {
+    pedidos = 0;
+    await pg.exec(`TRUNCATE atc_cuentas RESTART IDENTITY CASCADE`);
+    await pg.exec(`INSERT INTO atc_cuentas (canal, externo_id, store_id, activa) VALUES ('falso','1','S',TRUE);
+      INSERT INTO atc_publicaciones (cuenta_id, externo_id, titulo, activa, disponible, sku) VALUES (1,'P','Cinturón',TRUE,5,'ABDOMEN');
+      INSERT INTO atc_consultas (cuenta_id, externo_id, publicacion_ext, texto, estado, recibida_en) VALUES
+        (1,'q1','P','¿Cuánto mide?','pendiente',NOW()), (1,'q2','P','¿Y el ancho?','pendiente',NOW()), (1,'q3','P','Vieja','respondida',NOW()), (1,'q4','OTRA','Sin ficha','pendiente',NOW())`);
+    const u = { id: "s", nombre: "Sup" };
+    await crearEntrada(db(), 1, { productoId: await guardarProducto(db(), 1, { nombre: "Abdomen", codigos: "ABDOMEN" }), tema: "Medidas", contenido: "Mide 116 cm" }, u, { aprobar: true });
+  });
+
+  it("arranca apagada y apagarla corta los pedidos", async () => {
+    await assert.rejects(hacer(), /apagados/);
+    assert.deepEqual([await consultasSinBorrador(db(), "falso", 10), pedidos], [[], 0]);
+    await cambiarIa(db(), 1, true); await hacer(); await cambiarIa(db(), 1, false);
+    await assert.rejects(hacer(), Conflicto);
+    assert.deepEqual([pedidos, await semaforos(db(), [1])], [1, {}]);
+  });
+  it("prepara solo las pendientes con ficha, una vez, y nunca publica", async () => {
+    await cambiarIa(db(), 1, true);
+    assert.deepEqual(await consultasSinBorrador(db(), "falso", 10), [1, 2]);
+    await hacer();
+    assert.deepEqual([await consultasSinBorrador(db(), "falso", 10), await semaforos(db(), [1, 2])], [[2], { 1: "listo" }]);
+    const c = (await pg.query<{ estado: string; envios: number }>(`SELECT estado, (SELECT COUNT(*)::int FROM atc_envios) AS envios FROM atc_consultas WHERE id = 1`)).rows[0];
+    assert.deepEqual([c.estado, c.envios], ["pendiente", 0]);
+    await assert.rejects(hacer(ia(), 3), /pendiente/);
+  });
+  it("dos pedidos a la vez pagan uno solo", async () => {
+    await cambiarIa(db(), 1, true);
+    const r = await Promise.allSettled([hacer(), hacer(), hacer()]);
+    assert.deepEqual([r.filter(x => x.status === "fulfilled").length, pedidos, await n()], [1, 1, 1]);
+  });
+  it("respeta el tope del mes, contando también lo que falló", async () => {
+    await cambiarIa(db(), 1, true);
+    await assert.rejects(hacer(ia({ falla: new ErrorIA("No quiso", { modelo: "m", tokensEntrada: 1, tokensSalida: 1, costo: 0.5 }) })), /No quiso/);
+    assert.equal(await gastoDelMes(db()), 0.5);
+    await assert.rejects(hacer(ia(), 1, 0.5), /tope/);
+    await pg.exec(`UPDATE atc_borradores SET creado_en = NOW() - INTERVAL '40 days'`);
+    assert.equal(await gastoDelMes(db()), 0);
+  });
+  it("un error se ve, se reintenta más tarde y no para siempre", async () => {
+    await cambiarIa(db(), 1, true);
+    for (let i = 1; i <= 3; i++) {
+      await assert.rejects(hacer(ia({ falla: new Error("detalle interno") })), /No se pudo preparar/);
+      assert.ok(!(await consultasSinBorrador(db(), "falso", 10)).includes(1));
+      await pg.exec(`UPDATE atc_borradores SET creado_en = creado_en - INTERVAL '11 minutes'`);
+      assert.equal((await consultasSinBorrador(db(), "falso", 10)).includes(1), i < 3);
+    }
+    assert.deepEqual([(await leerBorrador(db(), 1, "x"))!.estado, (await leerBorrador(db(), 1, "x"))!.error], ["error", "No se pudo preparar el borrador."]);
+  });
+  it("uno cortado por un reinicio no traba la pregunta", async () => {
+    await cambiarIa(db(), 1, true);
+    await pg.exec(`INSERT INTO atc_borradores (consulta_id, huella, version_prompt, pedido_por, creado_en) VALUES (1,'h',1,'Automático', NOW() - INTERVAL '4 minutes')`);
+    assert.equal((await leerBorrador(db(), 1, "h"))!.estado, "error");
+    await hacer();
+    assert.deepEqual([await n("estado = 'listo'"), await n("estado = 'error'")], [1, 1]);
+  });
+  it("avisa si los datos cambiaron desde que se escribió, y limita los intentos", async () => {
+    await cambiarIa(db(), 1, true);
+    await hacer();
+    const huella = (await pg.query<{ huella: string }>(`SELECT huella FROM atc_borradores`)).rows[0].huella;
+    assert.deepEqual([(await leerBorrador(db(), 1, huella))!.viejo, (await leerBorrador(db(), 1, "otra"))!.viejo], [false, true]);
+    for (let i = 1; i < 8; i++) await hacer();
+    await assert.rejects(hacer(), /varios borradores/);
+  });
+});

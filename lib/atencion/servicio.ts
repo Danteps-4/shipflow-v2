@@ -12,9 +12,10 @@ import {
   comprobarEnvio, guardarHistorial, guardarPregunta, guardarPublicacion, marcarEliminada, migrarAtencion, type Cuenta,
 } from "./consultas";
 import { migrarConocimiento } from "./conocimiento";
+import { consultasSinBorrador, generarBorrador, migrarBorradores } from "./borradores";
 import type { Canal } from "./canales/tipos";
 import { SinPermiso } from "./canales/mercadolibre";
-import { asegurarCuentas, canalActivo, canalDe, modoDemo } from "./fabrica";
+import { asegurarCuentas, canalActivo, canalDe, modoDemo, proveedorIa } from "./fabrica";
 
 const CADA_MS = 3 * 60_000;
 const SIN_PERMISO_MS = 30 * 60_000;
@@ -22,6 +23,7 @@ const MINIMO_ENTRE_FORZADAS_MS = 10_000;
 const DESPERTAR_CADA_MS = 60_000;
 const MAX_RELECTURAS = 50;
 const MAX_PUBLICACIONES = 20;
+const MAX_BORRADORES = 10;
 const PAGINAS_HISTORIAL = 5; // por pasada, para no demorar la bandeja
 
 export const tx: Transaccion = fn => conTransaccion(fn);
@@ -34,7 +36,7 @@ export const lectura: Queryable = {
 let esquema: Promise<void> | null = null;
 export const asegurarEsquema = (): Promise<void> => (esquema ??= (async () => {
   if (!modoDemo()) await initMlTables();
-  await tx(async db => { await migrarAtencion(db); await migrarConocimiento(db); await asegurarCuentas(db); });
+  await tx(async db => { await migrarAtencion(db); await migrarConocimiento(db); await migrarBorradores(db); await asegurarCuentas(db); });
 })().catch(e => { esquema = null; throw e; }));
 
 const aCuenta = (r: Record<string, unknown>): Cuenta => ({
@@ -174,6 +176,23 @@ async function trabajar(forzar: boolean): Promise<void> {
   await lectura.query(`DELETE FROM atc_eventos WHERE estado IN ('hecho','reemplazado','error') AND actualizado_en < NOW() - INTERVAL '30 days'`);
 }
 
+// ─── Borradores ──────────────────────────────────────────────────────────────
+
+let preparando = false;
+
+// Aparte de la sincronización: redactar es lento y no tiene que demorar la llegada de preguntas.
+async function prepararBorradores(): Promise<void> {
+  const ia = proveedorIa();
+  if (preparando || !ia) return;
+  preparando = true;
+  try {
+    for (const id of await consultasSinBorrador(lectura, canalActivo(), MAX_BORRADORES)) await generarBorrador(tx, ia, canalActivo(), id, "Automático");
+  } catch (e) {
+    // Si falla uno (sin crédito, tope de gasto) lo más probable es que fallen todos: se espera a la próxima pasada.
+    console.error("[atencion] borradores:", e instanceof Error ? e.message : e);
+  } finally { preparando = false; }
+}
+
 // ─── Despertar ───────────────────────────────────────────────────────────────
 
 let enCurso: Promise<void> | null = null;
@@ -197,5 +216,5 @@ function correr(forzar: boolean): Promise<void> {
   ultimo = Date.now();
   return (enCurso = trabajar(forzar)
     .catch(e => console.error("[atencion]", e instanceof Error ? e.message : e))
-    .finally(() => { enCurso = null; if (otraVez) { otraVez = false; void correr(false); } }));
+    .finally(() => { enCurso = null; void prepararBorradores(); if (otraVez) { otraVez = false; void correr(false); } }));
 }

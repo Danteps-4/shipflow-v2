@@ -89,7 +89,7 @@ async function sinRepetir<T>(tema: string, hacer: () => Promise<T>): Promise<T> 
   }
 }
 
-const partesSku = (sku: string) => sku.toUpperCase().split(/[\s,-]+/).filter(Boolean);
+export const partesSku = (sku: string) => sku.toUpperCase().split(/[\s,-]+/).filter(Boolean);
 
 // Sin `id` lo crea; con `id` corrige el nombre o los códigos.
 export async function guardarProducto(db: Queryable, cuentaId: number, p: { id?: number | null; nombre: string; codigos: string }): Promise<number> {

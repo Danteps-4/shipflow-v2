@@ -16,7 +16,7 @@
     "test:ventas": "tsx tests/ventasTn.test.ts",
     "test:abastecimiento": "tsx tests/abastecimiento.test.ts && tsx tests/abastecimientoImport.test.ts",
     "test:skus": "tsx tests/conciliacionSkus.test.ts",
-    "test:atencion": "tsx tests/atencion.test.ts && tsx tests/atencionBandeja.test.ts && tsx tests/atencionConocimiento.test.ts",
+    "test:atencion": "tsx tests/atencion.test.ts && tsx tests/atencionBandeja.test.ts && tsx tests/atencionConocimiento.test.ts && tsx tests/atencionIa.test.ts",
     "test:atencion:staging": "tsx tests/atencion.staging.ts",
     "test:mltokens": "tsx tests/mlTokens.test.ts",
     "test:ventas:ml": "tsx tests/ventasMl.test.ts",
@@ -24,6 +24,7 @@
     "test:ventas:staging": "tsx tests/ventasTn.staging.ts"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.25.0",
     "@neondatabase/serverless": "^1.1.0",
     "@types/bcryptjs": "^3.0.0",
     "@types/papaparse": "^5.5.2",

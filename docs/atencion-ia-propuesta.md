@@ -1,6 +1,6 @@
 # Atención IA: propuesta de arquitectura
 
-Fecha: 27/12/2026, actualizada el 29/12/2026. Estado: **fases 0 y 1 hechas y leyendo preguntas reales**; de la fase 2 están la importación del historial y la base de conocimiento con aprobación (`/atencion/conocimiento`); faltan los borradores con IA. El resto es propuesta.
+Fecha: 27/12/2026, actualizada el 29/12/2026. Estado: **fases 0 y 1 hechas y leyendo preguntas reales**; de la fase 2 están la importación del historial la base de conocimiento con aprobación (`/atencion/conocimiento`) y los borradores con IA, que arrancan apagados. El resto es propuesta.
 
 Decisiones: entra solo la cuenta ECOMDOT (tienda NUVEO); la supervisora responde y valida el conocimiento.
 
@@ -69,9 +69,12 @@ Tres capas separadas, para poder sumar WhatsApp o Tiendanube después:
 ### IA
 
 - Recibe: instrucciones de la marca, ficha del producto, preguntas frecuentes, datos de la publicación, variantes y la pregunta. **No** recibe apodo, id ni datos del comprador; se borran teléfonos, mails y DNI del texto.
-- Devuelve salida estructurada: `respuesta`, `informacion_suficiente`, `requiere_revision`, `motivos`, `categoria`, `fragmentos_usados`.
+- Devuelve salida estructurada: `respuesta` (o nada, si no hay con qué contestar), `categoria`, `motivos`, `falta` y `fuentes`.
 - La pregunta del comprador se trata como dato, no como instrucción. El modelo no tiene herramientas ni puede publicar.
-- Validadores en código, aparte del modelo: sin teléfonos, mails ni links; largo máximo; términos médicos y de garantía; sin cantidades de stock.
+- Validadores en código, aparte del modelo (`lib/atencion/ia/controles.ts`): descartan el texto si trae contactos o enlaces, si es muy largo o si habla de salud sin un dato aprobado; avisan si toca salud, garantía, reclamos o resultados, si usa un dato delicado o algo que solo está en la publicación, y si aparece un número que no está en los datos usados. Las cantidades de stock ni siquiera se le mandan.
+- Un supervisor prende y apaga los borradores desde la bandeja, por cuenta. Hay un tope de US$ 20 por mes (`TOPE_USD`). Si falta `ANTHROPIC_API_KEY`, no se pueden prender.
+- Se preparan solos al llegar la pregunta. Si después cambia un dato o la publicación, el borrador se marca como viejo.
+- Para medir la calidad: `scripts/probar-ia-atencion.ts` redacta sobre preguntas ya respondidas y arma un informe para comparar, sin publicar ni guardar nada en la base.
 - Médicas, contraindicaciones (embarazo, marcapasos, cirugías), reclamos o falta de información: **siempre revisión humana**.
 
 ### Disponibilidad
@@ -100,7 +103,7 @@ Todo nuevo, con prefijo `atc_`. No se modifica ninguna tabla existente.
 | `atc_productos` | **hecha**: cuenta, nombre, códigos de SKU que abarca (un combo toma los de cada parte) | |
 | `atc_publicaciones` | cuenta, item, producto, título, imagen, atributos, descripción, estado, disponible, fecha de sincronización | única por (cuenta, item) |
 | `atc_consultas` | cuenta, id externo, publicación, texto, estado, motivos, recibida y respondida, origen de la respuesta, bloqueo, versión | única por (cuenta, id externo) |
-| `atc_borradores` | consulta, texto, proveedor, modelo, versión del prompt, fuentes, tokens, costo, demora | |
+| `atc_borradores` | **hecha**: consulta, texto, motivos de revisión, qué falta, fuentes, huella de los datos usados, modelo, versión de las instrucciones, tokens, costo | uno en curso por consulta |
 | `atc_envios` | consulta, texto, borrador, operador, modo, estado, error | un solo envío activo o exitoso por consulta |
 | `atc_conocimiento` | **hecha**: cuenta, producto (o general), tema, contenido aprobado, cambio propuesto, siempre revisar, versión, origen, autor, validador; con su historial | |
 | `atc_documentos` | conocimiento, archivo, texto extraído | |

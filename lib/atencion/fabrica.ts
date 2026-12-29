@@ -6,6 +6,8 @@ import type { Canal } from "./canales/tipos";
 import { crearCanalMl } from "./canales/mercadolibre";
 import { canalDemo, CUENTA_DEMO } from "./canales/demo";
 import { conEnvioProtegido, envioActivo } from "./envio";
+import { crearAnthropic, type ProveedorIA } from "./ia/proveedor";
+import { iaDemo } from "./ia/demo";
 
 const enProduccion = () => process.env.NODE_ENV === "production";
 
@@ -25,6 +27,13 @@ export function canalDe(cuenta: Pick<Cuenta, "canal" | "externoId" | "storeId">)
     return conEnvioProtegido(crearCanalMl({ mlUserId: cuenta.externoId, token: () => getValidMlAccessToken(cuenta.storeId) }));
   }
   return null;
+}
+
+// null = no hay con qué redactar. Igual que Mercado Libre, la IA real solo se usa desde producción.
+export function proveedorIa(): ProveedorIA | null {
+  if (modoDemo()) return iaDemo;
+  const clave = process.env.ANTHROPIC_API_KEY;
+  return enProduccion() && clave ? crearAnthropic({ clave, modelo: process.env.ATENCION_IA_MODELO }) : null;
 }
 
 // Da de alta las cuentas conectadas. Solo la primera queda activa: sumar otra cuenta tiene que ser

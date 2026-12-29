@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireModule } from "@/lib/permissions";
 import { FILTROS, listarConsultas, resumenPendientes, type Filtro } from "@/lib/atencion/consultas";
+import { semaforos } from "@/lib/atencion/borradores";
 import { canalActivo, modoDemo, puedeEnviar } from "@/lib/atencion/fabrica";
 import { asegurarEsquema, despertar, estadoCuentas, lectura, sincronizarAhora } from "@/lib/atencion/servicio";
 
@@ -29,7 +30,8 @@ export async function GET(req: NextRequest) {
     }),
     estadoCuentas(lectura),
   ]);
-  return NextResponse.json({ ...lista, ...resumen, cuentas, envioActivo: puedeEnviar(), demo: modoDemo() });
+  const borradores = await semaforos(lectura, lista.consultas.filter(c => c.estado === "pendiente").map(c => c.id));
+  return NextResponse.json({ ...lista, ...resumen, borradores, cuentas, envioActivo: puedeEnviar(), demo: modoDemo() });
 }
 
 // Botón "Actualizar": trae las preguntas ahora.

@@ -2,7 +2,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireAtencionSupervisor, requireModule } from "@/lib/permissions";
 import { comprobarEnvio, Conflicto, leerConsulta, responderConsulta, soltarConsulta, tomarConsulta } from "@/lib/atencion/consultas";
 import { conocimientoPara } from "@/lib/atencion/conocimiento";
-import { canalActivo, canalDe, puedeEnviar } from "@/lib/atencion/fabrica";
+import { generarBorrador, iaActiva, leerBorrador } from "@/lib/atencion/borradores";
+import { armarContexto, huellaDe } from "@/lib/atencion/ia/contexto";
+import { canalActivo, canalDe, proveedorIa, puedeEnviar } from "@/lib/atencion/fabrica";
 import { asegurarEsquema, cuentaPorId, lectura, tx } from "@/lib/atencion/servicio";
 
 export const runtime = "nodejs";
@@ -19,8 +21,12 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
   await asegurarEsquema();
   const consulta = await leerConsulta(lectura, canalActivo(), id);
   if (!consulta) return error("La pregunta no existe", 404);
-  const conocimiento = consulta.estado === "pendiente" ? await conocimientoPara(lectura, consulta.cuentaId, consulta.publicacion?.sku ?? "") : [];
-  return NextResponse.json({ consulta, conocimiento });
+  if (consulta.estado !== "pendiente") return NextResponse.json({ consulta, conocimiento: [], ia: false, borrador: null });
+  const [conocimiento, ia] = await Promise.all([
+    conocimientoPara(lectura, consulta.cuentaId, consulta.publicacion?.sku ?? ""), !!proveedorIa() && iaActiva(lectura, consulta.cuentaId),
+  ]);
+  const borrador = ia ? await leerBorrador(lectura, id, huellaDe(armarContexto(consulta, conocimiento))) : null;
+  return NextResponse.json({ consulta, conocimiento, ia, borrador });
 }
 
 export async function POST(req: NextRequest, { params }: { params: { id: string } }) {
@@ -45,6 +51,13 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     }
     if (body.accion === "soltar") {
       await tx(db => soltarConsulta(db, id, usuario));
+      return NextResponse.json({ ok: true });
+    }
+
+    if (body.accion === "borrador") {
+      const ia = proveedorIa();
+      if (!ia) return error("Falta configurar la IA.", 409);
+      await generarBorrador(tx, ia, canalActivo(), id, usuario.nombre);
       return NextResponse.json({ ok: true });
     }
 

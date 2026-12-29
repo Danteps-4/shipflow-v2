@@ -6,16 +6,19 @@ import StoreSwitcher from "@/components/StoreSwitcher";
 import UserMenu from "@/components/UserMenu";
 import Sidebar from "@/components/Sidebar";
 import AtencionDetalle, { haceCuanto } from "@/components/AtencionDetalle";
+import AtencionIa from "@/components/AtencionIa";
 import type { ConsultaLista, Filtro } from "@/lib/atencion/consultas";
+import type { Semaforo } from "@/lib/atencion/borradores";
 
 // Bandeja de preguntas de los compradores. Muestra las cuentas conectadas juntas, sin depender de la tienda activa.
 
 interface Datos {
-  consultas: ConsultaLista[]; hayMas: boolean; pendientes: number; envioActivo: boolean; demo: boolean;
+  consultas: ConsultaLista[]; hayMas: boolean; pendientes: number; envioActivo: boolean; demo: boolean; borradores: Record<number, Semaforo>;
   cuentas: { id: number; nombre: string; error: string; ultimaSync: string | null; importando: boolean }[];
 }
 const REFRESCO_MS = 20_000;
 const SOLAPAS: { id: Filtro; label: string }[] = [{ id: "pendientes", label: "Sin responder" }, { id: "respondidas", label: "Respondidas" }, { id: "otras", label: "Cerradas" }];
+const BORRADOR: Record<Semaforo, [string, string]> = { listo: ["sf-badge-ok", "Borrador listo"], revisar: ["sf-badge-warning", "Borrador para revisar"], sin_respuesta: ["sf-badge-error", "Responder a mano"] };
 const VACIO: Record<Filtro, string> = { pendientes: "No hay preguntas sin responder.", respondidas: "Todavía no hay preguntas respondidas.", otras: "No hay preguntas cerradas, moderadas ni eliminadas." };
 
 export default function AtencionPage() {
@@ -128,6 +131,8 @@ export default function AtencionPage() {
           )}
           {aviso && <div className="sf-alert sf-alert-ok" role="status" style={{ marginBottom: "0.75rem" }}><i className="fas fa-check" /> {aviso}</div>}
 
+          {yo?.supervisa && <AtencionIa onCambio={() => { cargar(); setVersion(v => v + 1); }} />}
+
           <div className="sf-tabs atc-barra" style={{ marginBottom: "0.9rem", overflowX: "auto", overflowY: "hidden" }}>
             {SOLAPAS.map(s => (
               <button key={s.id} className={`sf-tab ${filtro === s.id ? "active" : ""}`} style={{ whiteSpace: "nowrap" }} onClick={() => cambiarFiltro(s.id)}>
@@ -166,6 +171,7 @@ export default function AtencionPage() {
                       {(datos.cuentas.length > 1) && <span>{c.cuenta}</span>}
                       {c.estado === "pendiente" && c.tomadaPor && <span className="sf-badge sf-badge-store">{c.tomadaPorId === yo?.id ? "La tenés vos" : `La responde ${c.tomadaPor}`}</span>}
                       {c.estado === "pendiente" && (c.envio === "incierta" || c.envio === "enviando") && <span className="sf-badge sf-badge-warning">Comprobando envío</span>}
+                      {datos.borradores[c.id] && <span className={`sf-badge ${BORRADOR[datos.borradores[c.id]][0]}`}>{BORRADOR[datos.borradores[c.id]][1]}</span>}
                       {c.estado === "pendiente" && c.envio === "fallida" && <span className="sf-badge sf-badge-error">No se publicó</span>}
                       {c.estado === "respondida" && <span className="sf-badge sf-badge-ok">{c.origenRespuesta === "shipflow" ? c.respondidaPor : "Por fuera de ShipFlow"}</span>}
                       {["cerrada", "moderada", "eliminada"].includes(c.estado) && <span className="sf-badge sf-badge-warning">{c.estado}</span>}
