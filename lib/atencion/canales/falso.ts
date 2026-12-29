@@ -9,6 +9,7 @@ export class CanalFalso implements Canal {
   preguntas = new Map<string, Pregunta>();
   publicaciones = new Map<string, Publicacion>();
   publicadas: { externoId: string; texto: string }[] = [];
+  porPagina = 50;
   private falla: FallaFalsa | null = null;
 
   agregarPregunta(externoId: string, publicacionId: string, texto: string, creadaEn = new Date().toISOString()): void {
@@ -25,6 +26,12 @@ export class CanalFalso implements Canal {
 
   async listarSinResponder(): Promise<Pregunta[]> {
     return [...this.preguntas.values()].filter(p => p.estado === "sin_responder");
+  }
+
+  async listarHistorial(pagina: number): Promise<{ preguntas: Pregunta[]; hayMas: boolean }> {
+    const todas = [...this.preguntas.values()].sort((a, b) => b.creadaEn.localeCompare(a.creadaEn));
+    const desde = pagina * this.porPagina;
+    return { preguntas: todas.slice(desde, desde + this.porPagina), hayMas: todas.length > desde + this.porPagina };
   }
 
   async leerPregunta(externoId: string): Promise<Pregunta | null> {

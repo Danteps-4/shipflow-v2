@@ -9,7 +9,7 @@ import type { Queryable } from "../inventario";
 import { getDb } from "../db";
 import { encolar, procesarPendientes, type Aviso, type Evento, type Transaccion } from "./eventos";
 import {
-  comprobarEnvio, guardarPregunta, guardarPublicacion, marcarEliminada, migrarAtencion, type Cuenta,
+  comprobarEnvio, guardarHistorial, guardarPregunta, guardarPublicacion, marcarEliminada, migrarAtencion, type Cuenta,
 } from "./consultas";
 import type { Canal } from "./canales/tipos";
 import { SinPermiso } from "./canales/mercadolibre";
@@ -21,6 +21,7 @@ const MINIMO_ENTRE_FORZADAS_MS = 10_000;
 const DESPERTAR_CADA_MS = 60_000;
 const MAX_RELECTURAS = 50;
 const MAX_PUBLICACIONES = 20;
+const PAGINAS_HISTORIAL = 5; // por pasada, para no demorar la bandeja
 
 export const tx: Transaccion = fn => conTransaccion(fn);
 
@@ -46,9 +47,9 @@ export async function cuentaPorId(db: Queryable, id: number): Promise<Cuenta | n
 }
 
 export async function estadoCuentas(db: Queryable) {
-  const { rows } = await db.query(`SELECT id, nombre, ultima_sync, error_sync FROM atc_cuentas WHERE canal = $1 AND activa ORDER BY id`, [canalActivo()]);
+  const { rows } = await db.query(`SELECT id, nombre, ultima_sync, error_sync, historial_pagina FROM atc_cuentas WHERE canal = $1 AND activa ORDER BY id`, [canalActivo()]);
   return rows.map(r => ({
-    id: Number(r.id), nombre: r.nombre as string, error: r.error_sync as string,
+    id: Number(r.id), nombre: r.nombre as string, error: r.error_sync as string, importando: Number(r.historial_pagina) >= 0,
     ultimaSync: r.ultima_sync ? new Date(r.ultima_sync as string).toISOString() : null,
   }));
 }
@@ -85,14 +86,36 @@ async function actualizarPublicaciones(t: Transaccion, canal: Canal, cuenta: Cue
      LEFT JOIN atc_publicaciones p ON p.cuenta_id = c.cuenta_id AND p.externo_id = c.publicacion_ext
      WHERE c.cuenta_id = $1 AND c.estado = 'pendiente' AND (p.id IS NULL OR p.sincronizada_en < NOW() - INTERVAL '1 hour') LIMIT $2`,
     [cuenta.id, MAX_PUBLICACIONES]));
-  for (const { id } of rows) {
+  await traerPublicaciones(t, canal, cuenta, rows.map(r => r.id as string));
+}
+
+async function traerPublicaciones(t: Transaccion, canal: Canal, cuenta: Cuenta, ids: string[]): Promise<void> {
+  for (const id of ids) {
     try {
-      const p = await canal.leerPublicacion(id as string);
+      const p = await canal.leerPublicacion(id);
       if (p) await t(db => guardarPublicacion(db, cuenta.id, p));
     } catch (e) {
-      // La pregunta se puede contestar igual; la ficha se vuelve a pedir en la próxima pasada.
+      // La pregunta se puede contestar igual; si está pendiente, la ficha se vuelve a pedir en la próxima pasada.
       console.error(`[atencion] publicación ${id}:`, e instanceof Error ? e.message : e);
     }
+  }
+}
+
+// Trae de a poco lo que ya estaba respondido. Guarda por dónde va, así que un corte no lo hace empezar
+// de nuevo. Si entran preguntas en el medio, las páginas se corren: se repite alguna, no se pierde ninguna.
+export async function importarHistorial(t: Transaccion, canal: Canal, cuenta: Cuenta, maxPaginas = PAGINAS_HISTORIAL): Promise<void> {
+  let pagina = Number((await t(db => db.query(`SELECT historial_pagina FROM atc_cuentas WHERE id = $1`, [cuenta.id]))).rows[0]?.historial_pagina ?? -1);
+  for (let n = 0; pagina >= 0 && n < maxPaginas; n++) {
+    const { preguntas, hayMas } = await canal.listarHistorial(pagina);
+    const { rows } = await t(async db => {
+      await guardarHistorial(db, cuenta.id, preguntas);
+      return db.query(
+        `SELECT x.ext FROM unnest($2::text[]) AS x(ext) WHERE NOT EXISTS (SELECT 1 FROM atc_publicaciones p WHERE p.cuenta_id = $1 AND p.externo_id = x.ext)`,
+        [cuenta.id, [...new Set(preguntas.map(p => p.publicacionId))]]);
+    });
+    await traerPublicaciones(t, canal, cuenta, rows.map(r => r.ext as string));
+    pagina = hayMas ? pagina + 1 : -1;
+    await t(db => db.query(`UPDATE atc_cuentas SET historial_pagina = $2 WHERE id = $1`, [cuenta.id, pagina]));
   }
 }
 
@@ -131,6 +154,8 @@ async function atenderCuenta(cuenta: Cuenta, forzar: boolean): Promise<void> {
     await comprobarDudosos(tx, canal, cuenta);
     await sincronizarCuenta(tx, canal, cuenta);
     await tx(db => db.query(`UPDATE atc_cuentas SET ultima_sync = NOW(), error_sync = '' WHERE id = $1`, [cuenta.id]));
+    // Aparte: si el historial falla, la bandeja sigue al día y se reintenta en la próxima pasada.
+    await importarHistorial(tx, canal, cuenta).catch(e => console.error(`[atencion] historial de ${cuenta.nombre}:`, e instanceof Error ? e.message : e));
   } catch (e) {
     const sinPermiso = e instanceof SinPermiso;
     console.error(`[atencion] sincronización de ${cuenta.nombre}:`, e instanceof Error ? e.message : e);

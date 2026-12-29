@@ -22,7 +22,7 @@ const fecha = (iso: string) => new Date(iso).toLocaleString("es-AR", { day: "2-d
 
 const ACCIONES: Record<string, string> = {
   recibida: "Se recibió la pregunta", respondida: "Respondió", respondida_fuera: "Se respondió por fuera de ShipFlow", envio_fallido: "No se pudo publicar",
-  envio_incierto: "Envío sin confirmación", tomada_a_otro: "Tomó la pregunta", eliminada: "Se eliminó", cerrada: "Se cerró sin responder", moderada: "Quedó en moderación", reabierta: "Volvió a estar pendiente",
+  envio_incierto: "Envío sin confirmación", tomada_a_otro: "Tomó la pregunta", importada: "Se importó del historial", eliminada: "Se eliminó", cerrada: "Se cerró sin responder", moderada: "Quedó en moderación", reabierta: "Volvió a estar pendiente",
 };
 
 interface Props {

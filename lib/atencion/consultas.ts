@@ -32,6 +32,8 @@ export async function migrarAtencion(db: Queryable): Promise<void> {
     error_sync   TEXT NOT NULL DEFAULT '',
     UNIQUE (canal, externo_id)
   )`);
+  // Próxima página del historial a importar; -1 cuando ya está completo.
+  await db.query(`ALTER TABLE atc_cuentas ADD COLUMN IF NOT EXISTS historial_pagina INTEGER NOT NULL DEFAULT 0`);
   await db.query(`CREATE TABLE IF NOT EXISTS atc_publicaciones (
     id              SERIAL PRIMARY KEY,
     cuenta_id       INTEGER NOT NULL REFERENCES atc_cuentas(id),
@@ -141,6 +143,30 @@ export async function guardarPregunta(db: Queryable, cuentaId: number, p: Pregun
   );
   await auditar(db, id, "respondida_fuera", SISTEMA);
   return { id, nueva: false };
+}
+
+// Un comprador puede haber escrito su mail, teléfono o DNI. En lo ya respondido no hacen falta.
+export const ocultarContacto = (texto: string) =>
+  texto.replace(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g, "[dato oculto]").replace(/\+?(?:\d[\s.-]?){6,}\d/g, "[dato oculto]");
+
+// Preguntas viejas, de a muchas. Las pendientes no entran por acá (las trae la sincronización) y las
+// que ya están no se tocan. Devuelve cuántas eran nuevas.
+export async function guardarHistorial(db: Queryable, cuentaId: number, preguntas: Pregunta[]): Promise<number> {
+  const viejas = preguntas.filter(p => p.estado !== "sin_responder").map(p => ({
+    externo_id: p.externoId, publicacion_ext: p.publicacionId, texto: ocultarContacto(p.texto), estado: p.estado, recibida_en: p.creadaEn,
+    respuesta: p.respuesta?.texto ?? "", respondida_en: p.respuesta?.creadaEn ?? null, origen: p.estado === "respondida" ? "fuera" : "",
+  }));
+  if (!viejas.length) return 0;
+  const { rows } = await db.query(
+    `WITH nuevas AS (
+       INSERT INTO atc_consultas (cuenta_id, externo_id, publicacion_ext, texto, estado, recibida_en, respuesta, respondida_en, origen_respuesta)
+       SELECT $1, x.externo_id, x.publicacion_ext, x.texto, x.estado, x.recibida_en, x.respuesta, x.respondida_en, x.origen
+       FROM jsonb_to_recordset($2::jsonb) AS x(externo_id TEXT, publicacion_ext TEXT, texto TEXT, estado TEXT, recibida_en TIMESTAMPTZ,
+                                               respuesta TEXT, respondida_en TIMESTAMPTZ, origen TEXT)
+       ON CONFLICT (cuenta_id, externo_id) DO NOTHING RETURNING id)
+     INSERT INTO atc_auditoria (consulta_id, accion, actor) SELECT id, 'importada', $3 FROM nuevas RETURNING id`,
+    [cuentaId, JSON.stringify(viejas), SISTEMA]);
+  return rows.length;
 }
 
 export async function marcarEliminada(db: Queryable, cuentaId: number, externoId: string): Promise<void> {

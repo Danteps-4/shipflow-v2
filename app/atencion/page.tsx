@@ -12,7 +12,7 @@ import type { ConsultaLista, Filtro } from "@/lib/atencion/consultas";
 
 interface Datos {
   consultas: ConsultaLista[]; hayMas: boolean; pendientes: number; envioActivo: boolean; demo: boolean;
-  cuentas: { id: number; nombre: string; error: string; ultimaSync: string | null }[];
+  cuentas: { id: number; nombre: string; error: string; ultimaSync: string | null; importando: boolean }[];
 }
 const REFRESCO_MS = 20_000;
 const SOLAPAS: { id: Filtro; label: string }[] = [{ id: "pendientes", label: "Sin responder" }, { id: "respondidas", label: "Respondidas" }, { id: "otras", label: "Cerradas" }];
@@ -99,7 +99,7 @@ export default function AtencionPage() {
         <div className={`sf-container ${elegida ? "atc-con-detalle" : ""}`} style={{ maxWidth: 1280 }}>
           <div style={{ display: "flex", flexWrap: "wrap", gap: "0.75rem", alignItems: "center", marginBottom: "1rem" }}>
             <h1 style={{ fontSize: "1.4rem", fontWeight: 700, margin: 0 }}><i className="fas fa-comments" style={{ color: "var(--primary-color)", marginRight: "0.5rem" }} />Preguntas</h1>
-            <span style={{ marginLeft: "auto", fontSize: "0.78rem", color: "var(--text-muted)" }}>{ultima ? `Actualizado ${haceCuanto(ultima)}` : ""}</span>
+            <span style={{ marginLeft: "auto", fontSize: "0.78rem", color: "var(--text-muted)" }}>{ultima ? `Actualizado ${haceCuanto(ultima)}` : ""}{datos?.cuentas.some(c => c.importando) ? " · Importando preguntas anteriores…" : ""}</span>
             <button className="sf-btn sf-btn-secondary" style={{ padding: "0.45rem 0.9rem", fontSize: "0.82rem" }} onClick={actualizar} disabled={actualizando}>
               <i className={`fas fa-rotate ${actualizando ? "fa-spin" : ""}`} /> Actualizar
             </button>

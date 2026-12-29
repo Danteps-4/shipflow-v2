@@ -1,6 +1,6 @@
 # Atención IA: propuesta de arquitectura
 
-Fecha: 27/12/2026. Estado: **fases 0 y 1 hechas**, la 1 probada con preguntas simuladas porque Mercado Libre todavía no da permiso para leerlas; el resto es propuesta.
+Fecha: 27/12/2026, actualizada el 29/12/2026. Estado: **fases 0 y 1 hechas y leyendo preguntas reales**; la fase 2 empezó por la importación del historial; el resto es propuesta.
 
 Decisiones: entra solo la cuenta ECOMDOT (tienda NUVEO); la supervisora responde y valida el conocimiento.
 
@@ -30,9 +30,9 @@ No hay ninguna integración de IA en el proyecto: es nueva.
 4. **No hay tareas programadas** para reintentar ni para revisar lo que se respondió por fuera.
 5. **La caché de SKU de publicaciones está vacía** (`ml_items_sku`, 0 filas). La asociación publicación → producto se arma en este módulo, con revisión manual de lo que no se resuelva.
 
-### Bloqueo actual para la fase 1
+### Permiso y volumen real
 
-La aplicación de Mercado Libre **no tiene permiso para preguntas**: `/questions/search` y `/my/received_questions/search` devuelven 403 (`PA_UNAUTHORIZED_RESULT_FROM_POLICIES`). Publicaciones (94) y ventas se leen bien. Por eso todavía no se conoce el volumen de preguntas.
+El permiso para preguntas se dio el 29/12/2026 (hubo que volver a autorizar la cuenta). Volumen de ECOMDOT medido ese día: 834 preguntas desde junio, 231 en noviembre, en 57 publicaciones, con una respuesta típica a los 76 minutos.
 
 ## 2. Arquitectura
 
@@ -57,7 +57,7 @@ Tres capas separadas, para poder sumar WhatsApp o Tiendanube después:
 - El webhook guarda el aviso y contesta 200 enseguida. El procesador pide el detalle a Mercado Libre; nunca confía en el contenido del aviso.
 - Reintentos con espera creciente y estado `error` visible en pantalla.
 - Barrido cada 3 minutos **mientras alguien tenga ShipFlow abierto**, y también al llegar un aviso: pendientes que no llegaron por webhook y preguntas respondidas por fuera. No hay un proceso permanente, para no mantener la base despierta sin necesidad (`lib/atencion/servicio.ts`).
-- La primera sincronización trae todas las preguntas sin responder. El historial ya respondido se importa en la fase 3.
+- La primera sincronización trae todas las preguntas sin responder. El historial ya respondido se importa después, de a 5 páginas por pasada, guardando por dónde va. En esos textos se ocultan mails, teléfonos y DNI.
 
 ### Envío sin duplicados
 
@@ -148,7 +148,7 @@ Estimación por pregunta, suponiendo unos 6.000 tokens de entrada y 700 de salid
 | Claude Sonnet 5.6 | ~US$ 19 | Alternativa intermedia |
 | Claude Haiku 5.5 | ~US$ 1 | Muy barato; probar su calidad antes |
 
-No conozco tu volumen de preguntas. Se mide en la fase 1 y se compara con preguntas reales antes de cambiar de modelo. Opus 5.6 requiere que Anthropic conserve los datos 30 días.
+Con unas 230 preguntas por mes, Opus 5.6 rondaría los US$ 9 mensuales. Antes de cambiar de modelo se compara con preguntas reales. Opus 5.6 requiere que Anthropic conserve los datos 30 días.
 
 ## 7. A verificar en Mercado Libre
 

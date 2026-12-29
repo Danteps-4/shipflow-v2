@@ -32,6 +32,8 @@ export class SinPublicar extends Error {}
 export interface Canal {
   id: string;
   listarSinResponder(): Promise<Pregunta[]>;
+  // Todas las preguntas, de la más nueva a la más vieja. La primera página es la 0.
+  listarHistorial(pagina: number): Promise<{ preguntas: Pregunta[]; hayMas: boolean }>;
   leerPregunta(externoId: string): Promise<Pregunta | null>;
   leerPublicacion(id: string): Promise<Publicacion | null>;
   responder(externoId: string, texto: string): Promise<void>;

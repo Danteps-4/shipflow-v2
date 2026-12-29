@@ -16,6 +16,7 @@ export function conEnvioProtegido(canal: Canal, activo: () => boolean = envioAct
   return {
     id: canal.id,
     listarSinResponder: () => canal.listarSinResponder(),
+    listarHistorial: pagina => canal.listarHistorial(pagina),
     leerPregunta: id => canal.leerPregunta(id),
     leerPublicacion: id => canal.leerPublicacion(id),
     async responder(externoId, texto) {

@@ -5,10 +5,10 @@ import { PGlite } from "@electric-sql/pglite";
 import type { Queryable } from "../lib/inventario";
 import type { Transaccion } from "../lib/atencion/eventos";
 import {
-  comprobarEnvio, Conflicto, guardarPregunta, leerConsulta, listarConsultas, MAX_RESPUESTA, migrarAtencion, responderConsulta,
+  comprobarEnvio, Conflicto, guardarPregunta, leerConsulta, listarConsultas, MAX_RESPUESTA, migrarAtencion, ocultarContacto, responderConsulta,
   resumenPendientes, soltarConsulta, tomarConsulta, type Cuenta,
 } from "../lib/atencion/consultas";
-import { manejarAviso, sincronizarCuenta } from "../lib/atencion/servicio";
+import { importarHistorial, manejarAviso, sincronizarCuenta } from "../lib/atencion/servicio";
 import { asegurarCuentas, canalActivo, canalDe, modoDemo, puedeEnviar } from "../lib/atencion/fabrica";
 import { CanalFalso } from "../lib/atencion/canales/falso";
 import { crearCanalMl, SinPermiso } from "../lib/atencion/canales/mercadolibre";
@@ -206,6 +206,40 @@ describe("Atención: bandeja", () => {
     assert.equal((await listarConsultas(db(), { canal: "mercadolibre", filtro: "pendientes" })).consultas.length, 0);
   });
 
+  it("importa el historial de a tandas, retoma tras un corte y no duplica ni pisa nada", async () => {
+    await sinc();
+    await responderConsulta(tx, canal, 1, "Desde ShipFlow", ana);
+    for (let n = 2; n <= 8; n++) {
+      canal.agregarPregunta(String(n), n === 8 ? "MLA-BORRADA" : "MLA1", `vieja ${n}`, new Date(Date.now() - n * 3_600_000).toISOString());
+      if (n !== 5) canal.responderPorFuera(String(n), `r${n}`); // la 5 sigue sin responder
+    }
+    canal.porPagina = 3;
+    await importarHistorial(tx, canal, cuenta, 1);
+    assert.equal((await listar({ filtro: "respondidas" })).consultas.length, 3);
+
+    // Entra una pregunta nueva (corre las páginas) y la siguiente lectura falla: retoma donde iba.
+    canal.agregarPregunta("9", "MLA1", "nueva");
+    const original = canal.listarHistorial.bind(canal);
+    canal.listarHistorial = async () => { throw new Error("500"); };
+    await assert.rejects(importarHistorial(tx, canal, cuenta), /500/);
+    canal.listarHistorial = original;
+    await importarHistorial(tx, canal, cuenta);
+    await importarHistorial(tx, canal, cuenta); // ya completo: no hace nada
+
+    const { consultas } = await listar({ filtro: "respondidas" });
+    assert.equal(consultas.length, 7); // 1 a 8 menos la 5
+    assert.deepEqual([(await ver(1)).respondidaPor, (await ver(1)).origenRespuesta], ["Ana", "shipflow"]);
+    assert.equal((await resumenPendientes(db(), "falso")).pendientes, 0); // las pendientes son cosa de la sincronización
+    assert.equal(Number((await pg.query<{ historial_pagina: number }>(`SELECT historial_pagina FROM atc_cuentas`)).rows[0].historial_pagina), -1);
+    await sinc();
+    assert.equal((await resumenPendientes(db(), "falso")).pendientes, 2);
+  });
+
+  it("al importar oculta mails, teléfonos y DNI, y deja medidas y precios", () => {
+    assert.equal(ocultarContacto("soy juan.p@mail.com.ar, cel +54 9 11 5555-0000, dni 30.123.456"), "soy [dato oculto], cel [dato oculto], dni [dato oculto]");
+    for (const t of ["mido 1.70 y 110 cm de cintura", "$ 45.999 o 12 cuotas", "talle 3-4 (90-120 cm)"]) assert.equal(ocultarContacto(t), t);
+  });
+
   it("un aviso trae la pregunta; uno de cuenta ajena o mal formado no hace nada", async () => {
     canal.agregarPregunta("77", "MLA1", "nueva");
     const aviso = { id: 1, intentos: 1, canal: "falso", cuentaExternaId: "1", topic: "questions", recurso: "/questions/77" };
@@ -275,6 +309,19 @@ describe("Atención: canal de Mercado Libre", () => {
     assert.equal(lista.length, 53);
     assert.equal(lista[0].creadaEn, "2026-12-27T13:00:00.000Z");
     assert.ok(!JSON.stringify(lista).match(/555|COMPRADOR/));
+  });
+
+  it("el historial avanza por páginas llenas, sin creerle al total, y sin datos del comprador", async () => {
+    const vistas: string[] = [];
+    const c = crear(u => {
+      vistas.push(u);
+      const off = Number(new URL(u).searchParams.get("offset"));
+      return [200, { total: 7, questions: Array.from({ length: off === 0 ? 50 : 34 }, (_, i) => q(off + i + 1, { status: "ANSWERED", answer: { text: "Sí", date_created: "2026-12-27T11:00:00Z" } })) }];
+    });
+    const [p0, p1] = [await c.listarHistorial(0), await c.listarHistorial(1)];
+    assert.deepEqual([p0.preguntas.length, p0.hayMas, p1.preguntas.length, p1.hayMas], [50, true, 34, false]);
+    assert.ok(vistas.every(u => u.includes("sort_types=DESC") && !u.includes("status=")));
+    assert.ok(!JSON.stringify([p0, p1]).match(/555|COMPRADOR/));
   });
 
   it("traduce estados, ignora preguntas de otro vendedor y trata el 404 como inexistente", async () => {

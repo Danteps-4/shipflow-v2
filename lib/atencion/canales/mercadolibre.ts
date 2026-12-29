@@ -5,6 +5,7 @@ const API = "https://api.mercadolibre.com";
 const TIMEOUT_MS = 15_000;
 const POR_PAGINA = 50;
 const MAX_PAGINAS = 20;
+const MAX_PAGINAS_HISTORIAL = 100;
 
 export class SinPermiso extends SinPublicar {
   constructor() { super("Mercado Libre no le da permiso a la aplicación para esta operación."); }
@@ -76,6 +77,17 @@ export function crearCanalMl(o: { mlUserId: string; token: () => Promise<string 
         if (lote.length < POR_PAGINA) break;
       }
       return [...todas.values()];
+    },
+
+    // El campo `total` que devuelve Mercado Libre no es confiable en la última página: se corta por el largo.
+    async listarHistorial(pagina) {
+      const r = await leer<{ questions?: PreguntaMl[] }>(
+        `/questions/search?seller_id=${o.mlUserId}&api_version=4&sort_fields=date_created&sort_types=DESC&limit=${POR_PAGINA}&offset=${pagina * POR_PAGINA}`);
+      const lote = r?.questions ?? [];
+      return {
+        preguntas: lote.map(convertir).filter((p): p is Pregunta => p !== null),
+        hayMas: lote.length === POR_PAGINA && pagina + 1 < MAX_PAGINAS_HISTORIAL,
+      };
     },
 
     async leerPregunta(externoId) {

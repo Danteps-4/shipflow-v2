@@ -20,6 +20,11 @@ const PREGUNTAS: [string, string][] = [
   ["DEMO-3", "¿Tiene garantía? ¿De cuánto tiempo es?"],
 ];
 
+const RESPONDIDAS: [string, string, string][] = [
+  ["DEMO-3", "Hola, ¿trae cargador?", "¡Hola! Sí, viene con cable USB-C. ¡Saludos!"],
+  ["DEMO-1", "¿Se puede usar enchufada? Mi número es 11 5555-0000", "¡Hola! Sí, se puede usar mientras carga. ¡Saludos!"],
+];
+
 const guardado = globalThis as unknown as { __atencionDemo?: CanalFalso };
 
 // Vive en globalThis porque en desarrollo Next carga cada ruta por separado.
@@ -33,6 +38,10 @@ export function canalDemo(): CanalFalso {
   });
   const minutos = [190, 95, 42, 17, 4];
   PREGUNTAS.forEach(([pub, texto], i) => canal.agregarPregunta(`demo-${i + 1}`, pub, texto, new Date(Date.now() - minutos[i] * 60_000).toISOString()));
+  RESPONDIDAS.forEach(([pub, texto, respuesta], i) => {
+    canal.agregarPregunta(`demo-vieja-${i + 1}`, pub, texto, new Date(Date.now() - (i + 5) * 86_400_000).toISOString());
+    canal.responderPorFuera(`demo-vieja-${i + 1}`, respuesta);
+  });
   return (guardado.__atencionDemo = canal);
 }
 
