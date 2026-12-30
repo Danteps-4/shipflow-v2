@@ -1,9 +1,10 @@
 // Borradores de respuesta escritos por la IA. Son una sugerencia: acá no se publica nada, eso siempre lo
 // hace una persona desde la bandeja con su propio envío.
 import type { Queryable } from "../inventario";
-import { Conflicto, leerConsulta } from "./consultas";
-import { conocimientoPara } from "./conocimiento";
+import { Conflicto, leerConsulta, type ConsultaDetalle } from "./consultas";
+import { conocimientoPara, type Dato } from "./conocimiento";
 import type { Transaccion } from "./eventos";
+import { leerCatalogo } from "./ia/catalogo";
 import { armarContexto, huellaDe, INSTRUCCIONES, VERSION_PROMPT } from "./ia/contexto";
 import { revisar } from "./ia/controles";
 import { ErrorIA, type ProveedorIA, type Uso } from "./ia/proveedor";
@@ -62,6 +63,8 @@ export async function cambiarIa(db: Queryable, cuentaId: number, activa: boolean
 
 // ─── Preparar ────────────────────────────────────────────────────────────────
 
+const contextoDe = async (db: Queryable, c: ConsultaDetalle, datos: Dato[]) => armarContexto(c, datos, await leerCatalogo(db, c.cuentaId));
+
 export async function generarBorrador(tx: Transaccion, ia: ProveedorIA, canal: string, consultaId: number, pedidoPor: string, topeUsd = TOPE_USD): Promise<void> {
   const { id, contexto, datos } = await tx(async db => {
     const c = await leerConsulta(db, canal, consultaId);
@@ -73,7 +76,7 @@ export async function generarBorrador(tx: Transaccion, ia: ProveedorIA, canal: s
     const hechos = Number((await db.query(`SELECT COUNT(*) AS n FROM atc_borradores WHERE consulta_id = $1`, [consultaId])).rows[0].n);
     if (hechos >= MAX_POR_CONSULTA) throw new Conflicto("Ya se hicieron varios borradores para esta pregunta. Respondela a mano.");
     const datos = await conocimientoPara(db, c.cuentaId, c.publicacion?.sku ?? "");
-    const contexto = armarContexto(c, datos);
+    const contexto = await contextoDe(db, c, datos);
     const nuevo = (await db.query(
       `INSERT INTO atc_borradores (consulta_id, huella, version_prompt, pedido_por) VALUES ($1,$2,$3,$4)
        ON CONFLICT (consulta_id) WHERE estado = 'generando' DO NOTHING RETURNING id`, [consultaId, huellaDe(contexto), VERSION_PROMPT, pedidoPor])).rows[0];
@@ -119,14 +122,14 @@ export interface Borrador {
   error: string; creadoEn: string; viejo: boolean; // cambió algún dato desde que se escribió
 }
 
-export async function leerBorrador(db: Queryable, consultaId: number, huellaActual: string): Promise<Borrador | null> {
-  const r = (await db.query(`SELECT *, creado_en < NOW() - ${CORTE} AS cortado FROM atc_borradores WHERE consulta_id = $1 ORDER BY id DESC LIMIT 1`, [consultaId])).rows[0];
+export async function leerBorrador(db: Queryable, c: ConsultaDetalle, datos: Dato[]): Promise<Borrador | null> {
+  const r = (await db.query(`SELECT *, creado_en < NOW() - ${CORTE} AS cortado FROM atc_borradores WHERE consulta_id = $1 ORDER BY id DESC LIMIT 1`, [c.id])).rows[0];
   if (!r) return null;
   const cortado = r.estado === "generando" && r.cortado === true;
   return {
     id: Number(r.id), estado: cortado ? "error" : r.estado as Borrador["estado"], texto: r.texto as string | null, motivos: r.motivos as string[],
     falta: r.falta as string | null, fuentes: r.fuentes as number[], error: cortado ? "Se cortó antes de terminar." : r.error as string,
-    creadoEn: new Date(r.creado_en as string).toISOString(), viejo: r.huella !== huellaActual,
+    creadoEn: new Date(r.creado_en as string).toISOString(), viejo: r.huella !== huellaDe(await contextoDe(db, c, datos)),
   };
 }
 

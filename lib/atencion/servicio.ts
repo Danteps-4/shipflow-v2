@@ -23,6 +23,7 @@ const MINIMO_ENTRE_FORZADAS_MS = 10_000;
 const DESPERTAR_CADA_MS = 60_000;
 const MAX_RELECTURAS = 50;
 const MAX_PUBLICACIONES = 20;
+const MAX_REFRESCO = 10;
 const MAX_BORRADORES = 10;
 const PAGINAS_HISTORIAL = 5; // por pasada, para no demorar la bandeja
 
@@ -96,7 +97,10 @@ async function traerPublicaciones(t: Transaccion, canal: Canal, cuenta: Cuenta, 
   for (const id of ids) {
     try {
       const p = await canal.leerPublicacion(id);
-      if (p) await t(db => guardarPublicacion(db, cuenta.id, p));
+      await t(async db => {
+        if (p) await guardarPublicacion(db, cuenta.id, p);
+        else await db.query(`UPDATE atc_publicaciones SET activa = FALSE, sincronizada_en = NOW() WHERE cuenta_id = $1 AND externo_id = $2`, [cuenta.id, id]); // ya no existe
+      });
     } catch (e) {
       // La pregunta se puede contestar igual; si está pendiente, la ficha se vuelve a pedir en la próxima pasada.
       console.error(`[atencion] publicación ${id}:`, e instanceof Error ? e.message : e);
@@ -136,6 +140,12 @@ export async function sincronizarCuenta(t: Transaccion, canal: Canal, cuenta: Cu
   }
 
   await actualizarPublicaciones(t, canal, cuenta);
+
+  // La IA también habla de las otras publicaciones, así que con ella prendida se refrescan todas, de a poco.
+  const viejas = (await t(db => db.query(
+    `SELECT p.externo_id AS id FROM atc_publicaciones p JOIN atc_cuentas a ON a.id = p.cuenta_id
+     WHERE a.id = $1 AND a.ia_activa AND p.sincronizada_en < NOW() - INTERVAL '6 hours' ORDER BY p.sincronizada_en, p.id LIMIT $2`, [cuenta.id, MAX_REFRESCO]))).rows;
+  await traerPublicaciones(t, canal, cuenta, viejas.map(r => r.id as string));
 }
 
 async function comprobarDudosos(t: Transaccion, canal: Canal, cuenta: Cuenta): Promise<void> {

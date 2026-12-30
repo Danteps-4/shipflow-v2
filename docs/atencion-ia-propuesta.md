@@ -73,6 +73,7 @@ Tres capas separadas, para poder sumar WhatsApp o Tiendanube después:
 - La pregunta del comprador se trata como dato, no como instrucción. El modelo no tiene herramientas ni puede publicar.
 - Validadores en código, aparte del modelo (`lib/atencion/ia/controles.ts`): descartan el texto si trae contactos o enlaces, si es muy largo o si habla de salud sin un dato aprobado; avisan si toca salud, garantía, reclamos o resultados, si usa un dato delicado o algo que solo está en la publicación, y si aparece un número que no está en los datos usados. Las cantidades de stock ni siquiera se le mandan.
 - Un supervisor prende y apaga los borradores desde la bandeja, por cuenta. Hay un tope de US$ 20 por mes (`TOPE_USD`). Si falta `ANTHROPIC_API_KEY`, no se pueden prender.
+- También recibe qué trae la publicación y qué otras combinaciones se venden, según el SKU de despacho (`lib/atencion/ia/catalogo.ts`), porque los títulos y descripciones a veces no coinciden con lo que se envía. Con la IA prendida las publicaciones se refrescan cada 6 horas; con datos de más de 12 no se afirma si hay stock. Si el borrador nombra otra publicación, siempre se avisa.
 - Se preparan solos al llegar la pregunta. Si después cambia un dato o la publicación, el borrador se marca como viejo.
 - Para medir la calidad: `scripts/probar-ia-atencion.ts` redacta sobre preguntas ya respondidas y arma un informe para comparar, sin publicar ni guardar nada en la base.
 - Médicas, contraindicaciones (embarazo, marcapasos, cirugías), reclamos o falta de información: **siempre revisión humana**.

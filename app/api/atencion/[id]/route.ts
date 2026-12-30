@@ -3,7 +3,6 @@ import { requireAtencionSupervisor, requireModule } from "@/lib/permissions";
 import { comprobarEnvio, Conflicto, leerConsulta, responderConsulta, soltarConsulta, tomarConsulta } from "@/lib/atencion/consultas";
 import { conocimientoPara } from "@/lib/atencion/conocimiento";
 import { generarBorrador, iaActiva, leerBorrador } from "@/lib/atencion/borradores";
-import { armarContexto, huellaDe } from "@/lib/atencion/ia/contexto";
 import { canalActivo, canalDe, proveedorIa, puedeEnviar } from "@/lib/atencion/fabrica";
 import { asegurarEsquema, cuentaPorId, lectura, tx } from "@/lib/atencion/servicio";
 
@@ -25,7 +24,7 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
   const [conocimiento, ia] = await Promise.all([
     conocimientoPara(lectura, consulta.cuentaId, consulta.publicacion?.sku ?? ""), !!proveedorIa() && iaActiva(lectura, consulta.cuentaId),
   ]);
-  const borrador = ia ? await leerBorrador(lectura, id, huellaDe(armarContexto(consulta, conocimiento))) : null;
+  const borrador = ia ? await leerBorrador(lectura, consulta, conocimiento) : null;
   return NextResponse.json({ consulta, conocimiento, ia, borrador });
 }
 

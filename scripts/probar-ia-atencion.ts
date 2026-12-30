@@ -9,11 +9,12 @@ import { writeFileSync } from "node:fs";
 import { conTransaccion, cerrarConexiones } from "../lib/inventarioTx";
 import { listarConocimiento, partesSku, type Dato } from "../lib/atencion/conocimiento";
 import type { Publicacion } from "../lib/atencion/canales/tipos";
+import { leerCatalogo } from "../lib/atencion/ia/catalogo";
 import { armarContexto, INSTRUCCIONES, VERSION_PROMPT } from "../lib/atencion/ia/contexto";
 import { revisar } from "../lib/atencion/ia/controles";
 import { crearAnthropic, ErrorIA, MODELO } from "../lib/atencion/ia/proveedor";
 
-const A_LA_VEZ = 5, ARCHIVO = "prueba-ia-atencion.md", TOPE_USD = 10;
+const A_LA_VEZ = 10, ARCHIVO = "prueba-ia-atencion.md", TOPE_USD = 10;
 const opcion = (n: string) => process.argv.find(a => a.startsWith(`--${n}=`))?.split("=")[1];
 
 async function main() {
@@ -21,14 +22,14 @@ async function main() {
   const clave = process.env.ANTHROPIC_API_KEY;
   if (!cuenta || !cantidad || !clave) { console.error("Uso: DATABASE_URL=... ANTHROPIC_API_KEY=... npx tsx scripts/probar-ia-atencion.ts --cuenta=<id> [--cantidad=100] [--con-propuestas]"); process.exitCode = 1; return; }
 
-  const { preguntas, base } = await conTransaccion(async db => {
+  const { preguntas, base, catalogo } = await conTransaccion(async db => {
     await db.query("SET TRANSACTION READ ONLY");
     // Repartidas en todo el historial y siempre las mismas, para poder comparar una prueba con otra.
     const { rows } = await db.query(
-      `SELECT c.id, c.texto, c.respuesta, p.titulo, p.descripcion, p.activa, p.disponible, p.sku, p.atributos, p.variantes
+      `SELECT c.id, c.texto, c.respuesta, c.publicacion_ext, p.titulo, p.descripcion, p.sku, p.atributos, p.variantes
        FROM atc_consultas c JOIN atc_publicaciones p ON p.cuenta_id = c.cuenta_id AND p.externo_id = c.publicacion_ext
        WHERE c.cuenta_id = $1 AND c.estado = 'respondida' AND c.respuesta <> '' ORDER BY md5(c.externo_id) LIMIT $2`, [cuenta, cantidad]);
-    return { preguntas: rows, base: await listarConocimiento(db, cuenta) };
+    return { preguntas: rows, base: await listarConocimiento(db, cuenta), catalogo: await leerCatalogo(db, cuenta) };
   });
 
   const datosPara = (sku: string): Dato[] => {
@@ -45,7 +46,7 @@ async function main() {
     while (siguiente < preguntas.length && costo < TOPE_USD) {
       const i = siguiente++, q = preguntas[i];
       const datos = datosPara(q.sku as string);
-      const contexto = armarContexto({ texto: q.texto as string, publicacion: { titulo: q.titulo as string, descripcion: q.descripcion as string, activa: true, disponible: 1, atributos: q.atributos as Publicacion["atributos"], variantes: (q.variantes as Publicacion["variantes"]).map(v => ({ ...v, disponible: 1 })) } }, datos);
+      const contexto = armarContexto({ texto: q.texto as string, publicacion: { id: q.publicacion_ext as string, sku: q.sku as string, titulo: q.titulo as string, descripcion: q.descripcion as string, activa: true, disponible: 1, atributos: q.atributos as Publicacion["atributos"], variantes: (q.variantes as Publicacion["variantes"]).map(v => ({ ...v, disponible: 1 })) } }, datos, catalogo);
       const cabeza = `### ${i + 1}. ${contexto.pregunta}\n\n*${q.titulo}*\n\n**Equipo:** ${q.respuesta}\n\n`;
       try {
         const { salida, uso } = await ia.generar(INSTRUCCIONES, contexto);

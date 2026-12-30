@@ -29,6 +29,7 @@ export interface Revisado { texto: string | null; motivos: string[]; fuentes: nu
 export function revisar(contexto: Contexto, datos: Dato[], s: Salida): Revisado {
   const motivos = new Set(s.motivos.map(m => TEXTO_MOTIVO[m]));
   const usados = datos.filter(d => s.fuentes.includes(idFuente(d))), deLaPublicacion = s.fuentes.includes("publicacion");
+  const deLoQueTrae = !!contexto.trae && s.fuentes.includes("trae"), deOtras = !!contexto.otras_publicaciones.length && s.fuentes.includes("otras_publicaciones");
   const pregunta = simple(contexto.pregunta);
   let texto = s.respuesta?.trim() || null;
   const respuesta = simple(texto ?? "");
@@ -38,18 +39,21 @@ export function revisar(contexto: Contexto, datos: Dato[], s: Salida): Revisado 
   if (s.categoria === "reclamo" || RECLAMO.test(pregunta)) motivos.add(TEXTO_MOTIVO.reclamo);
   if (RESULTADOS.test(respuesta)) motivos.add(TEXTO_MOTIVO.resultados);
 
+  if (s.falta?.trim()) motivos.add(TEXTO_MOTIVO.falta_informacion);
+
   // Estos no se muestran ni como borrador.
   if (texto && (FUERA.test(respuesta) || ocultarContacto(texto) !== texto)) { texto = null; motivos.add("Se descartó el texto porque incluía un contacto o un enlace, y Mercado Libre no lo permite."); }
   if (texto && texto.length > MAX_RESPUESTA) { texto = null; motivos.add("Se descartó el texto porque era demasiado largo."); }
   if (texto && s.categoria === "salud" && !usados.length) { texto = null; motivos.add("Se descartó el texto porque hablaba de salud sin un dato aprobado que lo respalde."); }
 
   if (texto) {
-    const respaldo = [contexto.pregunta, ...usados.map(d => `${d.tema} ${d.contenido}`), deLaPublicacion ? JSON.stringify(contexto.publicacion) : ""].join(" \n ");
+    const respaldo = [contexto.pregunta, ...usados.map(d => `${d.tema} ${d.contenido}`), deLaPublicacion ? JSON.stringify(contexto.publicacion) : "", deOtras ? JSON.stringify(contexto.otras_publicaciones) : ""].join(" \n ");
     const conocidos = new Set(numeros(respaldo).flatMap(n => n.formas));
     const sueltos = numeros(texto).filter(n => !n.formas.some(f => conocidos.has(f))).map(n => n.escrito);
     if (sueltos.length) motivos.add(`Revisá ${sueltos.length > 1 ? "estos números" : "este número"}, porque no figura en los datos usados: ${[...new Set(sueltos)].join(", ")}.`);
-    if (!usados.length && !deLaPublicacion) motivos.add("No indica de dónde sale la respuesta.");
+    if (!usados.length && !deLaPublicacion && !deLoQueTrae && !deOtras) motivos.add("No indica de dónde sale la respuesta.");
     if (deLaPublicacion) motivos.add("Usa información de la publicación que no está aprobada en Conocimiento.");
+    if (deOtras) motivos.add("Habla de otra publicación: fijate que siga disponible antes de responder.");
     for (const d of usados) if (d.siempreRevisar) motivos.add(`Usa un dato delicado: ${d.tema}.`);
   }
   return { texto, motivos: [...motivos], fuentes: usados.map(d => d.id) };

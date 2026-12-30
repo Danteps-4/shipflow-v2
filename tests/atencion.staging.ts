@@ -78,6 +78,7 @@ async function main() {
     const { sincronizarCuenta } = await import("../lib/atencion/servicio");
     const { CanalFalso } = await import("../lib/atencion/canales/falso");
     await Promise.all([tx(migrarAtencion), tx(migrarAtencion)]);
+    await tx((await import("../lib/atencion/borradores")).migrarBorradores);
     await tx(db => db.query(`INSERT INTO atc_cuentas (canal, externo_id, nombre, store_id, activa) VALUES ('falso','1','QA','QA',TRUE)`));
     const cuenta = { id: 1, canal: "falso", externoId: "1", nombre: "QA", storeId: "QA" };
     const canal = new CanalFalso();

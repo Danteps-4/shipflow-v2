@@ -8,6 +8,7 @@ import {
   comprobarEnvio, Conflicto, guardarPregunta, leerConsulta, listarConsultas, MAX_RESPUESTA, migrarAtencion, ocultarContacto, responderConsulta,
   resumenPendientes, soltarConsulta, tomarConsulta, type Cuenta,
 } from "../lib/atencion/consultas";
+import { migrarBorradores } from "../lib/atencion/borradores";
 import { importarHistorial, manejarAviso, sincronizarCuenta } from "../lib/atencion/servicio";
 import { asegurarCuentas, canalActivo, canalDe, modoDemo, puedeEnviar } from "../lib/atencion/fabrica";
 import { CanalFalso } from "../lib/atencion/canales/falso";
@@ -27,7 +28,7 @@ const ver = async (id = 1) => (await leerConsulta(db(), "falso", id))!;
 const listar = (o: Partial<Parameters<typeof listarConsultas>[1]> = {}) => listarConsultas(db(), { canal: "falso", filtro: "pendientes", ...o });
 
 describe("Atención: bandeja", () => {
-  before(async () => { pg = new PGlite(); await tx(migrarAtencion); await tx(migrarAtencion); });
+  before(async () => { pg = new PGlite(); await tx(migrarAtencion); await tx(migrarAtencion); await tx(migrarBorradores); });
   beforeEach(async () => {
     await pg.exec(`TRUNCATE atc_cuentas, atc_consultas, atc_publicaciones, atc_envios, atc_auditoria, atc_eventos RESTART IDENTITY CASCADE`);
     await pg.exec(`INSERT INTO atc_cuentas (canal, externo_id, nombre, store_id, activa) VALUES ('falso','1','Prueba','S',TRUE)`);
@@ -59,6 +60,22 @@ describe("Atención: bandeja", () => {
     const original = console.error; console.error = () => {};
     try { await sinc(); } finally { console.error = original; }
     assert.equal((await listar()).consultas[0].titulo, "MLA1", "muestra el código hasta tener el título");
+  });
+
+  it("con la IA prendida refresca las publicaciones viejas; si una ya no existe deja de figurar activa", async () => {
+    await sinc();
+    canal.responderPorFuera("1", "Sí");
+    const envejecer = () => pg.exec(`UPDATE atc_publicaciones SET sincronizada_en = NOW() - INTERVAL '7 hours'`);
+    const p = async () => (await pg.query<{ disponible: number; activa: boolean }>(`SELECT disponible, activa FROM atc_publicaciones`)).rows[0];
+    canal.publicaciones.get("MLA1")!.disponible = 0;
+    await envejecer(); await sinc();
+    assert.equal((await p()).disponible, 3, "apagada no pide nada de más");
+    await pg.exec(`UPDATE atc_cuentas SET ia_activa = TRUE`);
+    await sinc();
+    assert.equal((await p()).disponible, 0);
+    canal.publicaciones.delete("MLA1");
+    await envejecer(); await sinc();
+    assert.equal((await p()).activa, false);
   });
 
   it("responde una vez y queda registrado quién fue", async () => {
