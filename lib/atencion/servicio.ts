@@ -12,10 +12,10 @@ import {
   comprobarEnvio, guardarHistorial, guardarPregunta, guardarPublicacion, marcarEliminada, migrarAtencion, type Cuenta,
 } from "./consultas";
 import { migrarConocimiento } from "./conocimiento";
-import { consultasSinBorrador, generarBorrador, migrarBorradores } from "./borradores";
+import { consultasSinBorrador, generarBorrador, leerModo, migrarBorradores, responderSola } from "./borradores";
 import type { Canal } from "./canales/tipos";
 import { SinPermiso } from "./canales/mercadolibre";
-import { asegurarCuentas, canalActivo, canalDe, modoDemo, proveedorIa } from "./fabrica";
+import { asegurarCuentas, canalActivo, canalDe, modoDemo, proveedorIa, puedeEnviar } from "./fabrica";
 
 const CADA_MS = 3 * 60_000;
 const SIN_PERMISO_MS = 30 * 60_000;
@@ -188,15 +188,32 @@ async function trabajar(forzar: boolean): Promise<void> {
 
 // ─── Borradores ──────────────────────────────────────────────────────────────
 
-let preparando = false;
+let preparando = false, otraTanda = false;
+
+// Solo con la cuenta en automático. Que una no salga no frena a las demás: queda en la bandeja.
+async function publicarSiPuede(consultaId: number, borradorId: number): Promise<void> {
+  try {
+    const r = (await lectura.query(`SELECT a.${COLUMNAS.replaceAll(", ", ", a.")} FROM atc_cuentas a JOIN atc_consultas c ON c.cuenta_id = a.id WHERE c.id = $1 AND a.activa`, [consultaId])).rows[0];
+    if (!r || !puedeEnviar() || (await leerModo(lectura, Number(r.id))) !== "automatica") return;
+    const canal = canalDe(aCuenta(r));
+    const resultado = canal && await responderSola(tx, canal, canalActivo(), consultaId, borradorId);
+    if (resultado) console.log(`[atencion] la IA respondió sola la consulta ${consultaId}: ${resultado}`);
+  } catch (e) { console.error(`[atencion] respuesta automática de la consulta ${consultaId}:`, e instanceof Error ? e.message : e); }
+}
 
 // Aparte de la sincronización: redactar es lento y no tiene que demorar la llegada de preguntas.
 async function prepararBorradores(): Promise<void> {
   const ia = proveedorIa();
-  if (preparando || !ia) return;
+  if (!ia) return;
+  if (preparando) { otraTanda = true; return; } // de noche puede no haber otro aviso que la despierte
   preparando = true;
   try {
-    for (const id of await consultasSinBorrador(lectura, canalActivo(), MAX_BORRADORES)) await generarBorrador(tx, ia, canalActivo(), id, "Automático");
+    do {
+      otraTanda = false;
+      for (const id of await consultasSinBorrador(lectura, canalActivo(), MAX_BORRADORES)) {
+        await publicarSiPuede(id, await generarBorrador(tx, ia, canalActivo(), id, "Automático"));
+      }
+    } while (otraTanda);
   } catch (e) {
     // Si falla uno (sin crédito, tope de gasto) lo más probable es que fallen todos: se espera a la próxima pasada.
     console.error("[atencion] borradores:", e instanceof Error ? e.message : e);

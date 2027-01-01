@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireAtencionSupervisor, requireModule } from "@/lib/permissions";
 import { comprobarEnvio, Conflicto, leerConsulta, responderConsulta, soltarConsulta, tomarConsulta } from "@/lib/atencion/consultas";
 import { conocimientoPara } from "@/lib/atencion/conocimiento";
-import { generarBorrador, iaActiva, leerBorrador } from "@/lib/atencion/borradores";
+import { generarBorrador, leerBorrador, leerModo } from "@/lib/atencion/borradores";
 import { canalActivo, canalDe, proveedorIa, puedeEnviar } from "@/lib/atencion/fabrica";
 import { asegurarEsquema, cuentaPorId, lectura, tx } from "@/lib/atencion/servicio";
 
@@ -21,11 +21,12 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
   const consulta = await leerConsulta(lectura, canalActivo(), id);
   if (!consulta) return error("La pregunta no existe", 404);
   if (consulta.estado !== "pendiente") return NextResponse.json({ consulta, conocimiento: [], ia: false, borrador: null });
-  const [conocimiento, ia] = await Promise.all([
-    conocimientoPara(lectura, consulta.cuentaId, consulta.publicacion?.sku ?? ""), !!proveedorIa() && iaActiva(lectura, consulta.cuentaId),
+  const [conocimiento, modo] = await Promise.all([
+    conocimientoPara(lectura, consulta.cuentaId, consulta.publicacion?.sku ?? ""), proveedorIa() ? leerModo(lectura, consulta.cuentaId) : "apagada" as const,
   ]);
+  const ia = modo !== "apagada";
   const borrador = ia ? await leerBorrador(lectura, consulta, conocimiento) : null;
-  return NextResponse.json({ consulta, conocimiento, ia, borrador });
+  return NextResponse.json({ consulta, conocimiento, ia, automatica: modo === "automatica", borrador });
 }
 
 export async function POST(req: NextRequest, { params }: { params: { id: string } }) {

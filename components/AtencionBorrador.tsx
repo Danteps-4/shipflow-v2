@@ -4,10 +4,11 @@ import { useState } from "react";
 import type { Borrador } from "@/lib/atencion/borradores";
 import type { Dato } from "@/lib/atencion/conocimiento";
 
-interface Props { borrador: Borrador | null; datos: Dato[]; ocupado: boolean; onPedir: () => Promise<void>; onUsar: (texto: string) => void }
+interface Props { borrador: Borrador | null; automatica: boolean; datos: Dato[]; ocupado: boolean; onPedir: () => Promise<void>; onUsar: (texto: string) => void }
 
-// La sugerencia de la IA. Nunca se publica desde acá: "Usar" la copia a la respuesta, que la persona revisa y envía.
-export default function AtencionBorrador({ borrador: b, datos, ocupado, onPedir, onUsar }: Props) {
+// La sugerencia de la IA. Desde acá no se publica: "Usar" la copia a la respuesta, que la persona revisa y envía.
+// En automático, las que salen solas pasan a respondidas; las que se ven acá quedaron para una persona.
+export default function AtencionBorrador({ borrador: b, automatica, datos, ocupado, onPedir, onUsar }: Props) {
   const [pidiendo, setPidiendo] = useState(false);
   const preparando = pidiendo || b?.estado === "generando";
   async function pedir() { setPidiendo(true); try { await onPedir(); } finally { setPidiendo(false); } }
@@ -31,6 +32,7 @@ export default function AtencionBorrador({ borrador: b, datos, ocupado, onPedir,
         <>
           {listo.viejo && <p style={{ margin: "0.6rem 0 0", color: "var(--text-muted)" }}><i className="fas fa-clock-rotate-left" /> Cambió algún dato o la publicación desde que se escribió. Conviene hacer otro.</p>}
           {listo.motivos.length > 0 && <ul style={{ margin: "0.6rem 0 0 1.1rem" }}>{listo.motivos.map(m => <li key={m}>{m}</li>)}</ul>}
+          {automatica && listo.texto && !listo.motivos.length && listo.frenos.length > 0 && <p style={{ margin: "0.6rem 0 0" }}><strong>Por qué no salió sola:</strong> {listo.frenos.join(" ")}</p>}
           {listo.falta && <p style={{ margin: "0.6rem 0 0" }}><strong>Qué falta:</strong> {listo.falta}</p>}
           {listo.texto && (
             <>

@@ -1,6 +1,6 @@
 # Atención IA: propuesta de arquitectura
 
-Fecha: 27/12/2026, actualizada el 29/12/2026. Estado: **fases 0 y 1 hechas y leyendo preguntas reales**; de la fase 2 están la importación del historial la base de conocimiento con aprobación (`/atencion/conocimiento`) y los borradores con IA, que arrancan apagados. El resto es propuesta.
+Fecha: 27/12/2026, actualizada el 29/12/2026. Estado: **fases 0 y 1 hechas y leyendo preguntas reales**; de la fase 2 están la importación del historial la base de conocimiento con aprobación (`/atencion/conocimiento`) y los borradores con IA, con un modo automático opcional. El resto es propuesta.
 
 Decisiones: entra solo la cuenta ECOMDOT (tienda NUVEO); la supervisora responde y valida el conocimiento.
 
@@ -91,7 +91,11 @@ Manda la publicación (activa y con cantidad disponible), porque es lo que el co
 
 ### Modos
 
-Manual, semiautomático y automático, configurables por cuenta, marca y producto. Gana **el más restrictivo**. Hay un interruptor general que apaga la IA al instante. El automático queda bloqueado en el servidor, no solo oculto en pantalla.
+**Hecho, por cuenta:** apagada, solo borradores o automática. Lo cambia un supervisor desde la bandeja y vale al instante. El servidor lo vuelve a comprobar justo antes de publicar.
+
+En automática, la IA publica sola únicamente si el borrador tiene texto, ninguna alerta y ningún "freno" (`lib/atencion/ia/controles.ts`), los datos no cambiaron desde que se escribió, nadie la está atendiendo y nunca se intentó responder. Todo lo demás queda en la bandeja. Se intenta una sola vez y queda registrado a nombre de "IA automática".
+
+Separar el modo por marca o producto sigue siendo propuesta.
 
 ## 3. Base de datos
 
@@ -134,7 +138,7 @@ Permiso de supervisor propio (validar conocimiento, cambiar modos), con el mismo
 | **2. IA semiautomática** | Marcas, fichas y preguntas frecuentes, borradores, validadores, aprobar o editar, costo por pregunta | **Primera versión pedida** |
 | **3. Conocimiento completo** | Manuales, validación de correcciones, candidatas desde el historial | Mejorar la calidad |
 | **4. Métricas** | Tablero, preguntas frecuentes detectadas, derivar a ticket | Gestionar |
-| **5. Más adelante** | Modo automático (con criterios medidos), WhatsApp, Tiendanube | |
+| **5. Más adelante** | WhatsApp, Tiendanube (el modo automático ya está hecho) | |
 
 ### Pruebas sin publicar nada
 
@@ -163,7 +167,7 @@ La documentación oficial rechazó la lectura automática (error 403), así que 
 - Cuánto historial devuelve la búsqueda.
 - Tiempos de reintento del webhook y recuperación con `missed_feeds` (unos 2 días).
 - Prohibición de datos de contacto en respuestas.
-- Condiciones para respuestas automáticas en Argentina: **no encontré la norma**. Es requisito antes de la fase 5.
+- Condiciones para respuestas automáticas en Argentina: **no encontré una norma que las prohíba ni que las autorice** (buscado de nuevo el 01/01/2027; la página de términos no se puede leer de forma automática). Conviene confirmarlo con soporte de Mercado Libre.
 
 ## 8. Lo que tenés que hacer vos
 

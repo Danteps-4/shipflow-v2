@@ -36,7 +36,7 @@ interface Props {
 export default function AtencionDetalle({ id, yo, envioActivo, version, onVolver, onRespondida, onCambio }: Props) {
   const [c, setC] = useState<ConsultaDetalle | null>(null);
   const [datos, setDatos] = useState<Dato[]>([]);
-  const [ia, setIa] = useState<{ activa: boolean; borrador: Borrador | null }>({ activa: false, borrador: null });
+  const [ia, setIa] = useState<{ activa: boolean; automatica: boolean; borrador: Borrador | null }>({ activa: false, automatica: false, borrador: null });
   const [texto, setTexto] = useState(() => borradores.get(id) ?? "");
   const [error, setError] = useState<string | null>(null);
   const [enviando, setEnviando] = useState(false);
@@ -48,7 +48,7 @@ export default function AtencionDetalle({ id, yo, envioActivo, version, onVolver
       const r = await fetch(`/api/atencion/${id}`);
       const d = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(d.error ?? "No se pudo cargar la pregunta");
-      setC(d.consulta); setDatos(d.conocimiento ?? []); setIa({ activa: !!d.ia, borrador: d.borrador ?? null });
+      setC(d.consulta); setDatos(d.conocimiento ?? []); setIa({ activa: !!d.ia, automatica: !!d.automatica, borrador: d.borrador ?? null });
     } catch (e) { setError(e instanceof Error ? e.message : "Error"); }
   }, [id]);
   useEffect(() => {
@@ -183,7 +183,7 @@ export default function AtencionDetalle({ id, yo, envioActivo, version, onVolver
         </div>
       ) : (
         <div>
-          {ia.activa && <AtencionBorrador borrador={ia.borrador} datos={datos} ocupado={enviando} onPedir={pedirBorrador} onUsar={usarBorrador} />}
+          {ia.activa && <AtencionBorrador borrador={ia.borrador} automatica={ia.automatica} datos={datos} ocupado={enviando} onPedir={pedirBorrador} onUsar={usarBorrador} />}
           {datos.length > 0 && (
             <details style={{ marginBottom: "0.9rem", fontSize: "0.82rem", border: "1px solid var(--border-color)", borderRadius: "var(--radius)", padding: "0.6rem 0.8rem" }}>
               <summary style={{ cursor: "pointer" }}><i className="fas fa-book-open" style={{ color: "var(--primary-color)" }} /> Datos aprobados para responder ({datos.length})</summary>

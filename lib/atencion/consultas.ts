@@ -146,8 +146,9 @@ export async function guardarPregunta(db: Queryable, cuentaId: number, p: Pregun
 }
 
 // Un comprador puede haber escrito su mail, teléfono o DNI. En lo ya respondido no hacen falta.
+export const OCULTO = "[dato oculto]";
 export const ocultarContacto = (texto: string) =>
-  texto.replace(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g, "[dato oculto]").replace(/\+?(?:\d[\s.-]?){6,}\d/g, "[dato oculto]");
+  texto.replace(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g, OCULTO).replace(/\+?(?:\d[\s.-]?){6,}\d/g, OCULTO);
 
 // Preguntas viejas, de a muchas. Las pendientes no entran por acá (las trae la sincronización) y las
 // que ya están no se tocan. Devuelve cuántas eran nuevas.
@@ -234,13 +235,16 @@ async function marcarFallida(db: Queryable, envioId: number, error: string): Pro
   if (e) await auditar(db, Number(e.consulta_id), "envio_fallido", e.usuario as string, error.slice(0, 500));
 }
 
-async function iniciarEnvio(db: Queryable, id: number, texto: string, u: Usuario, ahora: Date): Promise<{ envioId: number; externoId: string; cuentaId: number }> {
+type Permiso = (db: Queryable) => Promise<void>;
+
+async function iniciarEnvio(db: Queryable, id: number, texto: string, u: Usuario, ahora: Date, permiso?: Permiso): Promise<{ envioId: number; externoId: string; cuentaId: number }> {
   const r = await existe(db, id);
   if (r.estado !== "pendiente") throw new Conflicto("Esta pregunta ya no está pendiente: no se publicó nada.");
   if (deOtro(r, u, ahora)) throw new Conflicto(`La está respondiendo ${r.tomada_por}.`);
   // Con la fila de la pregunta bloqueada no hay carrera; el índice único es la segunda barrera.
   const previo = (await db.query(`SELECT 1 FROM atc_envios WHERE consulta_id = $1 AND estado <> 'fallida'`, [id])).rows[0];
   if (previo) throw new Conflicto("Ya hay una respuesta en camino para esta pregunta. Esperá a que se compruebe.");
+  await permiso?.(db);
   const e = (await db.query(`INSERT INTO atc_envios (consulta_id, texto, usuario_id, usuario) VALUES ($1,$2,$3,$4) RETURNING id`, [id, texto, u.id, u.nombre])).rows[0];
   return { envioId: Number(e.id), externoId: r.externo_id as string, cuentaId: Number(r.cuenta_id) };
 }
@@ -250,13 +254,14 @@ const mensaje = (e: unknown) => (e instanceof Error ? e.message : String(e));
 export type ResultadoEnvio = "enviada" | "incierta";
 
 // Publica una respuesta una sola vez. Lanza Conflicto si se sabe que no salió nada.
+// `permiso` es una última comprobación con la pregunta ya bloqueada: si lanza, no sale nada.
 export async function responderConsulta(
-  tx: Transaccion, canal: Canal, id: number, textoCrudo: string, u: Usuario, ahora = new Date(),
+  tx: Transaccion, canal: Canal, id: number, textoCrudo: string, u: Usuario, ahora = new Date(), permiso?: Permiso,
 ): Promise<ResultadoEnvio> {
   const texto = textoCrudo.trim();
   if (!texto) throw new Conflicto("Escribí una respuesta.");
   if (texto.length > MAX_RESPUESTA) throw new Conflicto(`La respuesta tiene ${texto.length} caracteres y el máximo es ${MAX_RESPUESTA}.`);
-  const envio = await tx(db => iniciarEnvio(db, id, texto, u, ahora));
+  const envio = await tx(db => iniciarEnvio(db, id, texto, u, ahora, permiso));
 
   // 1) ¿Sigue sin responder? Alguien pudo contestar desde la app de Mercado Libre.
   let previa: Pregunta | null;
